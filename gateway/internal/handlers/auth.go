@@ -39,6 +39,15 @@ func (h *Handler) Register(c *gin.Context) {
 		return
 	}
 
+	// quotas has no default-insert trigger — every user needs one row or
+	// CheckQuota (internal/jobs/quota.go) has nothing to compare against.
+	if _, err := h.DB.Exec(c.Request.Context(),
+		`INSERT INTO quotas (user_id) VALUES ($1::uuid)`, userID,
+	); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not initialize quota"})
+		return
+	}
+
 	c.JSON(http.StatusCreated, gin.H{"id": userID})
 }
 

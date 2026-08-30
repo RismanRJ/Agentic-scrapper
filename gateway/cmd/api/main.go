@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"log"
+	"os"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 
 	appauth "github.com/rismanj/agentic-scrapper/gateway/internal/auth"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/config"
@@ -25,7 +27,21 @@ func main() {
 	}
 	defer pool.Close()
 
-	h := handlers.New(pool, cfg.JWTSecret)
+	redisURL := os.Getenv("REDIS_URL")
+	if redisURL == "" {
+		log.Fatalf("REDIS_URL is required")
+	}
+	opts, err := redis.ParseURL(redisURL)
+	if err != nil {
+		log.Fatalf("redis url: %v", err)
+	}
+	rdb := redis.NewClient(opts)
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Fatalf("redis: %v", err)
+	}
+	defer rdb.Close()
+
+	h := handlers.New(pool, rdb, cfg.JWTSecret)
 
 	r := gin.Default()
 
@@ -41,6 +57,8 @@ func main() {
 	{
 		authorized.GET("/connectors", h.ListConnectors)
 		authorized.POST("/connectors", h.CreateConnector)
+		authorized.POST("/jobs", h.CreateJob)
+		authorized.GET("/jobs/:id", h.GetJob)
 	}
 
 	log.Printf("listening on :%s", cfg.Port)

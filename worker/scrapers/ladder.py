@@ -1,0 +1,78 @@
+"""Escalation ladder driver (design doc §3). Each tier is a callable
+`(config, fallback_body) -> list[ScrapedItem]`; tier 1 is real (see
+tier1_requests.py), tiers 2-4 are registered stubs that raise
+NotImplementedError until their phases land. The driver's escalation
+logic — deciding *when* to move up a tier — is real and independently
+testable now, without tiers 2-4 existing (see tests/test_ladder.py).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+from connector.schema import ConnectorConfig
+
+
+@dataclass
+class ScrapedItem:
+    image_url: str
+    title: str | None = None
+    source_url: str | None = None
+
+
+@dataclass
+class ScrapeResult:
+    items: list[ScrapedItem]
+    tier_reached: int
+    diagnostics: list[str] = field(default_factory=list)
+
+
+TierFn = Callable[[ConnectorConfig, str], list[ScrapedItem]]
+
+
+def _tier2_stub(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
+    raise NotImplementedError("tier 2 (Playwright) not yet implemented")
+
+
+def _tier3_stub(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
+    raise NotImplementedError("tier 3 (Scrapy) not yet implemented")
+
+
+def _tier4_stub(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
+    raise NotImplementedError("tier 4 (browser-use) not yet implemented")
+
+
+def _needs_escalation(items: list[ScrapedItem]) -> bool:
+    # Zero items is the one unambiguous signal available without a
+    # per-connector expected-count baseline. §3's "far below what the
+    # selector implies" needs such a baseline (not yet defined anywhere in
+    # the schema) — narrower than the doc's language on purpose, rather
+    # than guessing a threshold.
+    return len(items) == 0
+
+
+def run_ladder(config: ConnectorConfig, fallback_body: str, tier1_fn: TierFn) -> ScrapeResult:
+    tiers: list[tuple[int, TierFn]] = [
+        (1, tier1_fn),
+        (2, _tier2_stub),
+        (3, _tier3_stub),
+        (4, _tier4_stub),
+    ]
+
+    diagnostics: list[str] = []
+    last_tier = tiers[0][0]
+    for tier_num, tier_fn in tiers:
+        last_tier = tier_num
+        try:
+            items = tier_fn(config, fallback_body)
+        except NotImplementedError as e:
+            diagnostics.append(f"tier {tier_num} unavailable: {e}")
+            continue
+
+        if not _needs_escalation(items):
+            return ScrapeResult(items=items, tier_reached=tier_num, diagnostics=diagnostics)
+
+        diagnostics.append(f"tier {tier_num} returned 0 items, escalating")
+
+    return ScrapeResult(items=[], tier_reached=last_tier, diagnostics=diagnostics)
