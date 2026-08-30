@@ -68,3 +68,61 @@ def test_failed_download_is_skipped_not_fatal(monkeypatch, capsys):
     assert code == 0
     assert out["items"] == []
     assert any("skipped" in d for d in out["diagnostics"])
+
+
+class _FakeStreamResponse:
+    """Mimics requests.Response used as a context manager with stream=True —
+    just enough surface for _download()'s streaming/cap logic."""
+
+    def __init__(self, chunks: list[bytes], content_length: str | None = None):
+        self._chunks = chunks
+        self.headers = {"content-type": "image/png"}
+        if content_length is not None:
+            self.headers["content-length"] = content_length
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, chunk_size):
+        yield from self._chunks
+
+
+def test_download_rejects_by_content_length_header_without_reading_body(monkeypatch):
+    # A body that would blow the cap if ever iterated — content-length alone
+    # must be enough to reject before any chunk is read.
+    def boom():
+        raise AssertionError("must not iterate chunks when content-length already exceeds the cap")
+
+    fake = _FakeStreamResponse(chunks=[], content_length=str(cli.MAX_ITEM_BYTES + 1))
+    fake.iter_content = lambda chunk_size: boom()  # type: ignore[method-assign]
+    monkeypatch.setattr(cli.requests, "get", lambda *a, **k: fake)
+
+    image_b64, content_type, size = cli._download("https://example.com/huge.png")
+    assert image_b64 is None
+    assert size == 0
+
+
+def test_download_aborts_mid_stream_when_no_content_length_but_actual_size_exceeds_cap(monkeypatch):
+    big_chunk = b"x" * (cli.MAX_ITEM_BYTES + 1)
+    fake = _FakeStreamResponse(chunks=[big_chunk], content_length=None)
+    monkeypatch.setattr(cli.requests, "get", lambda *a, **k: fake)
+
+    image_b64, content_type, size = cli._download("https://example.com/huge-unknown-size.png")
+    assert image_b64 is None
+    assert size == 0
+
+
+def test_download_succeeds_for_content_under_the_cap(monkeypatch):
+    fake = _FakeStreamResponse(chunks=[b"small content"], content_length=None)
+    monkeypatch.setattr(cli.requests, "get", lambda *a, **k: fake)
+
+    image_b64, content_type, size = cli._download("https://example.com/small.png")
+    assert image_b64 is not None
+    assert content_type == "image/png"
+    assert size == len(b"small content")

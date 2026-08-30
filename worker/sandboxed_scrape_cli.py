@@ -29,6 +29,7 @@ from scrapers.tier1_requests import fetch as tier1_fetch
 
 DOWNLOAD_TIMEOUT = 15
 MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024  # keep the runner's captured stdout bounded
+MAX_ITEM_BYTES = 8 * 1024 * 1024  # per-image cap — see _download()
 
 
 def main() -> int:
@@ -78,13 +79,31 @@ def main() -> int:
 
 
 def _download(url: str) -> tuple[str | None, str, int]:
+    """Streams the response so a single oversized image can never fully
+    materialize in memory before MAX_ITEM_BYTES is enforced — the batch-level
+    MAX_TOTAL_IMAGE_BYTES check in main() only runs *between* items, so
+    without this a single huge image would already be loaded (and could OOM
+    the container) before that check ever got a chance to run.
+    """
     try:
-        resp = requests.get(url, timeout=DOWNLOAD_TIMEOUT)
-        resp.raise_for_status()
-    except requests.RequestException:
+        with requests.get(url, timeout=DOWNLOAD_TIMEOUT, stream=True) as resp:
+            resp.raise_for_status()
+            content_length = resp.headers.get("content-length")
+            if content_length is not None and int(content_length) > MAX_ITEM_BYTES:
+                return None, "", 0
+
+            content_type = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                total += len(chunk)
+                if total > MAX_ITEM_BYTES:
+                    return None, "", 0  # abort mid-stream; discard partial data
+                chunks.append(chunk)
+            content = b"".join(chunks)
+    except (requests.RequestException, ValueError):
         return None, "", 0
-    content_type = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
-    return base64.b64encode(resp.content).decode("ascii"), content_type, len(resp.content)
+    return base64.b64encode(content).decode("ascii"), content_type, len(content)
 
 
 if __name__ == "__main__":
