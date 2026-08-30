@@ -1,0 +1,91 @@
+# Two networks on purpose (Phase 3, design doc §6):
+#   backend  - infra + gateway + workers. Has internet.
+#   sandbox  - scrape jobs only. internal:true, so NO default route to
+#              anywhere. All outbound HTTP must go through egress-proxy,
+#              which is the only container on both networks.
+# That means a malicious selector, a redirect chain, or an LLM-proposed URL
+# cannot reach internal services no matter what the Python code does.
+
+name: agentic-scrapper
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --save "" --appendonly no
+    ports: ["6379:6379"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Creates the bucket once, then exits. Saves hand-clicking the console.
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio: {condition: service_healthy}
+    networks: [backend]
+    entrypoint: >
+      sh -c "
+      mc alias set local http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD &&
+      mc mb -p local/$$MINIO_BUCKET &&
+      echo 'bucket ready: '$$MINIO_BUCKET
+      "
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET}
+
+  egress-proxy:
+    image: ubuntu/squid:latest
+    volumes:
+      - ./sandbox/egress/squid.conf:/etc/squid/squid.conf:ro
+      - ./sandbox/egress/allowlist.txt:/etc/squid/allowlist.txt:ro
+    networks: [backend, sandbox]
+    healthcheck:
+      # ubuntu/squid ships neither squidclient nor nc — bash's /dev/tcp is the
+      # only dependency-free way to check the port is accepting connections.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  pgdata:
+  miniodata:
+
+networks:
+  backend:
+  sandbox:
+    internal: true

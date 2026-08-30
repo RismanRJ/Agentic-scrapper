@@ -1,0 +1,10 @@
+DROP TABLE IF EXISTS quotas;
+DROP TABLE IF EXISTS board_items;
+DROP TABLE IF EXISTS boards;
+DROP TABLE IF EXISTS image_embeddings;
+DROP TABLE IF EXISTS image_metadata;
+DROP TABLE IF EXISTS images;
+DROP TABLE IF EXISTS jobs;
+DROP TABLE IF EXISTS connector_cache;
+DROP TABLE IF EXISTS connectors;
+DROP TABLE IF EXISTS users;

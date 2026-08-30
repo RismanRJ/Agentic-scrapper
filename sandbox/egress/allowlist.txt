@@ -1,0 +1,11 @@
+# One domain per line, always in the leading-dot form: `.example.com` matches
+# example.com AND all its subdomains.
+#
+# Squid FATALs on redundant entries — listing both `example.com` and
+# `.example.com`, or both `.example.com` and `.sub.example.com`, aborts startup
+# with "is a subdomain of". So the Phase 3 generator that rebuilds this file
+# from approved connectors must emit the dotted form only, and must collapse any
+# domain that is already covered by a broader entry.
+#
+# Squid also errors on a completely empty dstdomain file, so keep one entry.
+.example.com
