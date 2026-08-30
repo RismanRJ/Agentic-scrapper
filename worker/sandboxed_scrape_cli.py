@@ -1,0 +1,91 @@
+"""Entry point for the ephemeral, per-job sandboxed container (design doc
+§6). Launched by the Go `runner` service via `docker run`, attached only to
+the `sandbox` network (no route to postgres/redis/minio — total network
+segregation, not just internet-blocking) with HTTP(S)_PROXY pointed at
+egress-proxy, so this is the only place actual page/image fetches happen.
+
+Reads its job spec from the JOB_SPEC_JSON env var (not a CLI arg — argv
+would show up in `docker inspect`/`ps` for other processes on the host, and
+a mounted file needs a docker-out-of-docker volume-mount path that's more
+plumbing than an env var for no real benefit here). Writes exactly one JSON
+object to stdout: the runner treats that as the whole result, and exit code
+as the success/failure signal. Never writes to Postgres or MinIO directly —
+the Celery worker (which has those credentials) does that after collecting
+this process's output.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+
+import requests
+
+from connector.parser import parse_connector
+from scrapers.ladder import run_ladder
+from scrapers.tier1_requests import fetch as tier1_fetch
+
+DOWNLOAD_TIMEOUT = 15
+MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024  # keep the runner's captured stdout bounded
+
+
+def main() -> int:
+    raw_spec = os.environ.get("JOB_SPEC_JSON")
+    if not raw_spec:
+        print(json.dumps({"error": "JOB_SPEC_JSON is not set"}))
+        return 1
+
+    try:
+        spec = json.loads(raw_spec)
+        tier = spec.get("tier", 1)
+        if tier != 1:
+            raise ValueError(f"sandboxed_scrape_cli only supports tier 1 today, got {tier}")
+
+        config, fallback_body = parse_connector(spec["raw_skill_md"])
+        result = run_ladder(config, fallback_body, tier1_fn=tier1_fetch)
+
+        items_out = []
+        total_bytes = 0
+        diagnostics = list(result.diagnostics)
+        for item in result.items:
+            if total_bytes >= MAX_TOTAL_IMAGE_BYTES:
+                diagnostics.append("stopped downloading: MAX_TOTAL_IMAGE_BYTES reached")
+                break
+            image_b64, content_type, size = _download(item.image_url)
+            if image_b64 is None:
+                diagnostics.append(f"skipped (download failed): {item.image_url}")
+                continue
+            total_bytes += size
+            items_out.append({
+                "image_url": item.image_url,
+                "title": item.title,
+                "source_url": item.source_url,
+                "image_b64": image_b64,
+                "content_type": content_type,
+            })
+
+        print(json.dumps({
+            "items": items_out,
+            "tier_reached": result.tier_reached,
+            "diagnostics": diagnostics,
+        }))
+        return 0
+    except Exception as e:  # noqa: BLE001 - must always emit valid JSON, never a bare traceback
+        print(json.dumps({"error": str(e)}))
+        return 1
+
+
+def _download(url: str) -> tuple[str | None, str, int]:
+    try:
+        resp = requests.get(url, timeout=DOWNLOAD_TIMEOUT)
+        resp.raise_for_status()
+    except requests.RequestException:
+        return None, "", 0
+    content_type = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
+    return base64.b64encode(resp.content).decode("ascii"), content_type, len(resp.content)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

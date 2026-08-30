@@ -108,6 +108,16 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET: ${MINIO_BUCKET}
+      # The `runner` service (gateway/cmd/runner, Phase 3) runs on the host,
+      # not in this compose file — it only shells out to the local `docker`
+      # CLI to launch ephemeral per-job containers, so containerizing it
+      # would mean mounting the Docker socket and translating host/container
+      # paths for zero real benefit. host.docker.internal is Docker
+      # Desktop's route back to the host; extra_hosts below makes the same
+      # hostname work on Linux too.
+      RUNNER_URL: http://host.docker.internal:8090
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks: [backend]
     depends_on:
       postgres: {condition: service_healthy}

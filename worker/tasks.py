@@ -1,22 +1,29 @@
 """The one Celery task Go enqueues today: run a scrape job end to end.
-Consumes from scrape.light (see gateway/internal/jobs/enqueue.go)."""
+Consumes from scrape.light (see gateway/internal/jobs/enqueue.go).
+
+Actual page/image fetching no longer happens in this process — it's
+delegated to the `runner` service (gateway/cmd/runner), which launches an
+ephemeral, resource-capped, network-isolated container per job (design doc
+§6). This process only talks to Postgres/MinIO/the runner's HTTP API; it
+never touches the target site or the Docker socket directly.
+"""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import mimetypes
+import os
 
 import requests
 
 from celery_app import app
-from connector.parser import parse_connector
 from db import get_conn
-from scrapers.ladder import run_ladder
-from scrapers.tier1_requests import fetch as tier1_fetch
 from storage import BUCKET, get_s3_client
 
-DOWNLOAD_TIMEOUT = 15
+RUNNER_URL = os.environ.get("RUNNER_URL", "http://runner:8090")
+RUNNER_HTTP_TIMEOUT = int(os.environ.get("RUNNER_HTTP_TIMEOUT_SECONDS", "90"))
 
 
 @app.task(name="tasks.run_scrape_job")
@@ -52,54 +59,88 @@ def _run(job_id: str) -> None:
         raise ValueError(f"job {job_id} or its connector no longer exists")
     connector_id, raw_skill_md, owner_id = row
 
-    config, fallback_body = parse_connector(raw_skill_md)
-    result = run_ladder(config, fallback_body, tier1_fn=tier1_fetch)
+    items, tier_reached, diagnostics = _run_sandboxed(job_id, raw_skill_md)
 
     s3 = get_s3_client()
     stored = 0
     with get_conn() as conn, conn.cursor() as cur:
-        for item in result.items:
-            storage_path = _download_and_store(s3, item.image_url, str(connector_id))
-            if storage_path is None:
-                continue
+        cur.execute("SELECT storage_bytes_cap FROM quotas WHERE user_id = %s", (owner_id,))
+        cap_row = cur.fetchone()
+        storage_cap = cap_row[0] if cap_row else None
+
+        cur.execute("SELECT COALESCE(SUM(size_bytes), 0) FROM images WHERE owner_id = %s", (owner_id,))
+        running_total = cur.fetchone()[0]
+
+        for item in items:
+            image_bytes = base64.b64decode(item["image_b64"])
+            size = len(image_bytes)
+
+            if storage_cap is not None and running_total + size > storage_cap:
+                diagnostics.append(
+                    f"stopped storing: owner's storage_bytes_cap ({storage_cap}) would be exceeded"
+                )
+                break
+
+            storage_path = _store(s3, image_bytes, item["content_type"], str(connector_id))
             cur.execute(
                 """
-                INSERT INTO images (connector_id, job_id, owner_id, image_url, storage_path, scraped_at)
-                VALUES (%s, %s, %s, %s, %s, now())
+                INSERT INTO images (connector_id, job_id, owner_id, image_url, storage_path, size_bytes, scraped_at)
+                VALUES (%s, %s, %s, %s, %s, %s, now())
                 RETURNING id
                 """,
-                (connector_id, job_id, owner_id, item.image_url, storage_path),
+                (connector_id, job_id, owner_id, item["image_url"], storage_path, size),
             )
             image_id = cur.fetchone()[0]
-            if item.title:
+            if item.get("title"):
                 cur.execute(
                     "INSERT INTO image_metadata (image_id, title) VALUES (%s, %s)",
-                    (image_id, item.title),
+                    (image_id, item["title"]),
                 )
+            running_total += size
             stored += 1
         conn.commit()
 
-    stats = json.dumps({"items_found": len(result.items), "items_stored": stored, "diagnostics": result.diagnostics})
+    stats = json.dumps({"items_found": len(items), "items_stored": stored, "diagnostics": diagnostics})
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             UPDATE jobs SET state = 'succeeded', finished_at = now(), tier_reached = %s, stats = %s::jsonb
             WHERE id = %s
             """,
-            (result.tier_reached, stats, job_id),
+            (tier_reached, stats, job_id),
         )
         conn.commit()
 
 
-def _download_and_store(s3, image_url: str, connector_id: str) -> str | None:
-    resp = requests.get(image_url, timeout=DOWNLOAD_TIMEOUT)
+def _run_sandboxed(job_id: str, raw_skill_md: str) -> tuple[list[dict], int, list[str]]:
+    resp = requests.post(
+        f"{RUNNER_URL}/run",
+        json={"job_id": job_id, "raw_skill_md": raw_skill_md, "tier": 1},
+        timeout=RUNNER_HTTP_TIMEOUT,
+    )
     resp.raise_for_status()
-    content = resp.content
+    result = resp.json()
 
+    if result.get("timed_out"):
+        raise RuntimeError("sandboxed scrape timed out")
+    if result.get("oom_killed"):
+        raise RuntimeError("sandboxed scrape was OOM-killed (memory limit exceeded)")
+
+    stdout = result.get("stdout", "")
+    try:
+        payload = json.loads(stdout.strip().splitlines()[-1]) if stdout.strip() else {}
+    except (json.JSONDecodeError, IndexError):
+        payload = {}
+
+    if result.get("exit_code") != 0:
+        raise RuntimeError(payload.get("error") or f"sandboxed scrape failed (exit {result.get('exit_code')}): {stdout}")
+
+    return payload.get("items", []), payload.get("tier_reached", 1), list(payload.get("diagnostics", []))
+
+
+def _store(s3, content: bytes, content_type: str, connector_id: str) -> str:
     digest = hashlib.sha256(content).hexdigest()
-    content_type = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
     ext = mimetypes.guess_extension(content_type) or ""
     key = f"{connector_id}/{digest}{ext}"
-
     s3.put_object(Bucket=BUCKET, Key=key, Body=content, ContentType=content_type)
     return key

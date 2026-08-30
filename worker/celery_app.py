@@ -11,7 +11,10 @@ import os
 
 from celery import Celery
 
-app = Celery("scraper_worker", broker=os.environ["REDIS_URL"])
+# Falls back to a default rather than KeyError-ing so tasks.py stays
+# importable (and its non-Celery logic testable) without a real broker —
+# docker-compose always sets REDIS_URL for the actual worker process.
+app = Celery("scraper_worker", broker=os.environ.get("REDIS_URL", "redis://localhost:6379/0"))
 
 app.conf.update(
     task_serializer="json",

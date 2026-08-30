@@ -9,3 +9,4 @@
 #
 # Squid also errors on a completely empty dstdomain file, so keep one entry.
 .example.com
+.books.toscrape.com
