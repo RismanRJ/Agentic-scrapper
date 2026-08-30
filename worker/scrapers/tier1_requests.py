@@ -26,6 +26,7 @@ from .ladder import ScrapedItem
 
 REQUEST_TIMEOUT = 15
 USER_AGENT = "Mozilla/5.0 (compatible; AgenticScrapperBot/0.1)"
+MAX_PAGE_BYTES = 10 * 1024 * 1024  # see _get_page() — same unbounded-body risk as image downloads
 
 _RATE_LIMIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*req\s*/\s*(\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
 
@@ -56,9 +57,8 @@ def fetch(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
         if page_num > 0 and min_interval > 0:
             time.sleep(min_interval)
 
-        resp = requests.get(page_url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT})
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
+        html = _get_page(page_url)
+        soup = BeautifulSoup(html, "html.parser")
 
         cards = soup.select(item_selector)
         if not cards:
@@ -79,6 +79,38 @@ def fetch(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
         page_url = next_url
 
     return items
+
+
+def _get_page(url: str) -> str:
+    """Streams the page response so an oversized (or malicious/misconfigured)
+    target can never fully materialize in memory — the same class of bug
+    fixed in sandboxed_scrape_cli.py's image _download(), just for the page
+    fetch instead of the image fetch. A page over the cap raises rather than
+    silently truncating: it propagates as a normal tier-1 failure (any
+    exception besides NotImplementedError already surfaces as a clean job
+    failure via ladder.run_ladder)."""
+    with requests.get(url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}, stream=True) as resp:
+        resp.raise_for_status()
+
+        content_length = resp.headers.get("content-length")
+        if content_length is not None:
+            try:
+                declared_size = int(content_length)
+            except ValueError:
+                declared_size = None
+            if declared_size is not None and declared_size > MAX_PAGE_BYTES:
+                raise ValueError(f"page response too large ({declared_size} bytes, cap is {MAX_PAGE_BYTES})")
+
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            total += len(chunk)
+            if total > MAX_PAGE_BYTES:
+                raise ValueError(f"page response exceeded {MAX_PAGE_BYTES} bytes mid-stream")
+            chunks.append(chunk)
+
+        encoding = resp.encoding or "utf-8"
+    return b"".join(chunks).decode(encoding, errors="replace")
 
 
 def _extract_image(card, image_selector: str | None, page_url: str) -> str | None:
