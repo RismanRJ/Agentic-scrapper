@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -88,9 +89,29 @@ func Collapse(domains []string) []string {
 	return kept
 }
 
-// ApprovedDomains reads the domains the allowlist should currently contain.
+// ProbeGrantTTL is how long a probe's domain stays reachable from the
+// sandbox. Long enough to run the probe and let the user look at the
+// preview; short enough that a URL someone pasted once doesn't stay
+// permanently scrapable.
+const ProbeGrantTTL = 15 * time.Minute
+
+// ApprovedDomains reads the domains the allowlist should currently contain:
+// every approved connector, plus domains from probes still inside their TTL.
+//
+// The probe grant is the deliberate hole in an otherwise admin-controlled
+// gate — building a connector means fetching a page nobody has approved yet,
+// so there is no way around it. What keeps it safe is that it doesn't touch
+// the protections that actually matter: squid still refuses every private,
+// loopback and link-local destination unconditionally, and the sandbox still
+// has no route to any internal service. The worst a probe can do is make us
+// fetch a public page, which is what scraping is.
 func ApprovedDomains(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
-	rows, err := db.Query(ctx, `SELECT DISTINCT domain FROM connectors WHERE status = 'approved'`)
+	rows, err := db.Query(ctx, `
+		SELECT DISTINCT domain FROM connectors WHERE status = 'approved'
+		UNION
+		SELECT DISTINCT domain FROM connector_probes WHERE created_at > now() - $1::interval`,
+		fmt.Sprintf("%d seconds", int(ProbeGrantTTL.Seconds())),
+	)
 	if err != nil {
 		return nil, err
 	}

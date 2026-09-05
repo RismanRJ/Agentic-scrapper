@@ -1,0 +1,236 @@
+package handlers
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rismanj/agentic-scrapper/gateway/internal/auth"
+	"github.com/rismanj/agentic-scrapper/gateway/internal/jobs"
+)
+
+const probeQueue = "scrape.light"
+const probeTask = "tasks.probe_connector"
+
+// Probing makes us fetch a URL nobody has approved. That's unavoidable for a
+// connector builder, so it's bounded instead: a user can only have so many
+// probes inside the grant window.
+const maxProbesPerWindow = 10
+const probeWindow = 15 * time.Minute
+
+type probeRequest struct {
+	URL         string `json:"url" binding:"required"`
+	Description string `json:"description" binding:"required"`
+}
+
+// CreateProbe kicks off the connector builder (§2a).
+func (h *Handler) CreateProbe(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	var req probeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "url and description are required"})
+		return
+	}
+
+	parsed, err := url.Parse(req.URL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "url must be an absolute http(s) URL"})
+		return
+	}
+
+	var recent int
+	if err := h.DB.QueryRow(c.Request.Context(), `
+		SELECT count(*) FROM connector_probes
+		WHERE owner_id = $1::uuid AND created_at > now() - $2::interval`,
+		ownerID.String(), fmt.Sprintf("%d seconds", int(probeWindow.Seconds())),
+	).Scan(&recent); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check probe quota"})
+		return
+	}
+	if recent >= maxProbesPerWindow {
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error": fmt.Sprintf("probe limit reached (%d per %s)", maxProbesPerWindow, probeWindow),
+		})
+		return
+	}
+
+	var probeID string
+	if err := h.DB.QueryRow(c.Request.Context(), `
+		INSERT INTO connector_probes (owner_id, url, domain, description)
+		VALUES ($1::uuid, $2, $3, $4) RETURNING id`,
+		ownerID.String(), req.URL, parsed.Hostname(), req.Description,
+	).Scan(&probeID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create probe"})
+		return
+	}
+
+	if _, err := jobs.EnqueueTask(c.Request.Context(), h.Redis, probeQueue, probeTask,
+		map[string]any{"probe_id": probeID}); err != nil {
+		_, _ = h.DB.Exec(c.Request.Context(),
+			`UPDATE connector_probes SET status='failed', error=$1, finished_at=now() WHERE id=$2::uuid`,
+			err.Error(), probeID)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not enqueue probe"})
+		return
+	}
+
+	c.JSON(http.StatusAccepted, gin.H{
+		"id":     probeID,
+		"status": "pending",
+		// The allowlist grant lands on the orchestrator's next sync.
+		"note": "probing; poll this id for the preview",
+	})
+}
+
+// GetProbe returns the proposal and its sample records for confirmation.
+func (h *Handler) GetProbe(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	probeID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid probe id"})
+		return
+	}
+
+	var status, probeURL string
+	var skillMD, probeErr *string
+	var samplesRaw []byte
+	err = h.DB.QueryRow(c.Request.Context(), `
+		SELECT status, url, proposed_skill_md, error, sample_items
+		FROM connector_probes WHERE id = $1::uuid AND owner_id = $2::uuid`,
+		probeID.String(), ownerID.String(),
+	).Scan(&status, &probeURL, &skillMD, &probeErr, &samplesRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "probe not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load probe"})
+		return
+	}
+
+	var samples []map[string]any
+	_ = json.Unmarshal(samplesRaw, &samples)
+
+	out := gin.H{"id": probeID.String(), "status": status, "url": probeURL, "sample_items": samples}
+	if probeErr != nil {
+		out["error"] = *probeErr
+	}
+	// The generated skill.md is returned for the power-user path, but the UI
+	// confirms sample_items — nobody should have to read YAML to say yes.
+	if skillMD != nil {
+		out["proposed_skill_md"] = *skillMD
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// AcceptProbe turns a confirmed proposal into a real connector, in draft.
+// It does NOT approve anything: generation never bypasses review (§6b).
+func (h *Handler) AcceptProbe(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	probeID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid probe id"})
+		return
+	}
+
+	var skillMD *string
+	var status string
+	err = h.DB.QueryRow(c.Request.Context(), `
+		SELECT status, proposed_skill_md FROM connector_probes
+		WHERE id = $1::uuid AND owner_id = $2::uuid`,
+		probeID.String(), ownerID.String(),
+	).Scan(&status, &skillMD)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "probe not found"})
+		return
+	}
+	if err != nil || status != "succeeded" || skillMD == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "probe has no successful proposal to accept"})
+		return
+	}
+
+	h.createConnectorFromSkillMD(c, ownerID, *skillMD)
+}
+
+type libraryRow struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Domain   string  `json:"domain"`
+	RiskTier *string `json:"risk_tier"`
+}
+
+// ListLibrary returns the curated set: connectors an admin already vetted,
+// so a user can start from vetted work instead of rebuilding it (§6b).
+func (h *Handler) ListLibrary(c *gin.Context) {
+	rows, err := h.DB.Query(c.Request.Context(), `
+		SELECT id, name, domain, risk_tier FROM connectors
+		WHERE status = 'approved' ORDER BY name`)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not list library"})
+		return
+	}
+	defer rows.Close()
+
+	out := []libraryRow{}
+	for rows.Next() {
+		var r libraryRow
+		if err := rows.Scan(&r.ID, &r.Name, &r.Domain, &r.RiskTier); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read library"})
+			return
+		}
+		out = append(out, r)
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// CloneFromLibrary copies a vetted connector into the caller's account.
+//
+// The copy lands as a draft and must go through review itself: approval is
+// per-connector, and the original's risk tier was assigned for that owner's
+// copy, not blanket permission for everyone who clones it.
+func (h *Handler) CloneFromLibrary(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	sourceID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid connector id"})
+		return
+	}
+
+	var skillMD string
+	err = h.DB.QueryRow(c.Request.Context(),
+		`SELECT raw_skill_md FROM connectors WHERE id = $1::uuid AND status = 'approved'`,
+		sourceID.String(),
+	).Scan(&skillMD)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "connector not found in the library"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not load connector"})
+		return
+	}
+
+	h.createConnectorFromSkillMD(c, ownerID, skillMD)
+}

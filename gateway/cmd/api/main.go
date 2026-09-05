@@ -58,6 +58,13 @@ func main() {
 		authorized.GET("/connectors", h.ListConnectors)
 		authorized.POST("/connectors", h.CreateConnector)
 		authorized.POST("/connectors/:id/submit", h.SubmitConnector)
+		// §2a connector builder: URL + description -> proposed skill.md.
+		authorized.POST("/probes", h.CreateProbe)
+		authorized.GET("/probes/:id", h.GetProbe)
+		authorized.POST("/probes/:id/accept", h.AcceptProbe)
+		// Curated library: start from vetted work instead of rebuilding it.
+		authorized.GET("/library", h.ListLibrary)
+		authorized.POST("/library/:id/clone", h.CloneFromLibrary)
 		authorized.POST("/jobs", h.CreateJob)
 		authorized.GET("/jobs/:id", h.GetJob)
 	}

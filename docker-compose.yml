@@ -108,6 +108,12 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
       MINIO_BUCKET: ${MINIO_BUCKET}
+      # Connector builder + metadata mapper (§2a, §7). Provider-agnostic:
+      # defaults to Anthropic, points anywhere OpenAI-compatible otherwise.
+      LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
       # The `runner` service (gateway/cmd/runner, Phase 3) runs on the host,
       # not in this compose file — it only shells out to the local `docker`
       # CLI to launch ephemeral per-job containers, so containerizing it

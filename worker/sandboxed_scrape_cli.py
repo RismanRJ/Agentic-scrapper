@@ -56,6 +56,16 @@ def main() -> int:
         proxy_url = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
 
         config, fallback_body = parse_connector(spec["raw_skill_md"])
+
+        # Connector-builder probe (§2a): hand back the rendered page instead
+        # of extracting records — there are no selectors yet, deriving them
+        # is the whole point. Runs through the identical sandbox: a
+        # user-supplied URL is exactly the untrusted input it exists for.
+        if spec.get("return_raw_html"):
+            html = _probe_html(config, fallback_body, proxy_url, stealth)
+            print(json.dumps({"raw_html": html, "tier_reached": 1, "diagnostics": [], "items": []}))
+            return 0
+
         result = run_ladder(
             config,
             fallback_body,
@@ -111,6 +121,33 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - must always emit valid JSON, never a bare traceback
         print(json.dumps({"error": str(e)}))
         return 1
+
+
+def _probe_html(config, fallback_body: str, proxy_url: str | None, stealth: bool) -> str:
+    """Fetch a page for the connector builder, escalating the same way a
+    scrape does: cheap request first, browser engine only if the page looks
+    JS-rendered. Without that, every SPA would probe as an empty shell and
+    the model would be asked to write selectors for markup that isn't there.
+    """
+    from scrapers import tier1_requests, tier2_obscura
+
+    html = tier1_requests._get_page(config.base_url)
+    if _looks_js_rendered(html) and tier2_obscura.is_available():
+        try:
+            return tier2_obscura._render(config.base_url, proxy_url=proxy_url, stealth=stealth)
+        except Exception:
+            return html  # fall back to what tier 1 got rather than failing
+    return html
+
+
+def _looks_js_rendered(html: str) -> bool:
+    """A shell page: almost no text, but plenty of script."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    return len(soup.get_text(strip=True)) < 200
 
 
 def _download(url: str) -> tuple[str | None, str, int]:

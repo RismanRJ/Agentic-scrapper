@@ -1,0 +1,108 @@
+from agents import connector_gen as cg
+from connector.parser import parse_connector
+
+PAGE = """
+<html><head><style>.x{}</style><script>var a=1;</script></head><body>
+  <div class="product">
+    <img src="/a.png"><h3 class="title">Widget</h3><span class="cost">£10</span>
+  </div>
+  <div class="product">
+    <img src="/b.png"><h3 class="title">Gadget</h3><span class="cost">£20</span>
+  </div>
+</body></html>
+"""
+
+GOOD = {
+    "name": "Test Shop",
+    "item": ".product",
+    "fields": {"title": ".title", "price": ".cost", "image": "img"},
+    "pagination": "none",
+}
+
+
+def test_accepts_selectors_that_match_the_probed_page():
+    validated, warnings = cg.validate_proposal(GOOD, PAGE)
+    assert validated["item"] == ".product"
+    assert validated["fields"]["title"] == ".title"
+    assert warnings == []
+
+
+def test_drops_fields_whose_selector_matches_nothing():
+    """A selector that matches nothing looks fine in config and yields
+    empty records forever — worse than a missing field."""
+    proposal = dict(GOOD, fields={**GOOD["fields"], "rating": ".stars"})
+    validated, warnings = cg.validate_proposal(proposal, PAGE)
+    assert "rating" not in validated["fields"]
+    assert any("rating" in w for w in warnings)
+    assert "title" in validated["fields"]
+
+
+def test_rejects_proposal_whose_item_selector_matches_nothing():
+    validated, warnings = cg.validate_proposal(dict(GOOD, item=".nope"), PAGE)
+    assert validated == {}
+    assert any("matched nothing" in w for w in warnings)
+
+
+def test_rejects_unsafe_selectors():
+    """Only CSS gets through — nothing that means anything to a browser."""
+    validated, _ = cg.validate_proposal(
+        dict(GOOD, item='.product', fields={"x": "javascript:alert(1)"}), PAGE
+    )
+    assert validated == {}
+
+
+def test_rejects_absurdly_long_selector():
+    validated, _ = cg.validate_proposal(dict(GOOD, item="." + "a" * 500), PAGE)
+    assert validated == {}
+
+
+def test_name_is_slugified():
+    validated, _ = cg.validate_proposal(GOOD, PAGE)
+    assert validated["name"] == "test_shop"
+
+
+def test_trim_html_removes_scripts_and_styles():
+    """They're most of a page's bytes and none of its structure."""
+    trimmed = cg.trim_html(PAGE)
+    assert "var a=1" not in trimmed
+    assert "product" in trimmed
+
+
+def test_rendered_skill_md_parses_and_extracts():
+    """The generated config must survive the real parser and actually work
+    — end to end, not just look plausible."""
+    validated, _ = cg.validate_proposal(GOOD, PAGE)
+    skill_md = cg.render_skill_md(validated, "https://shop.example.com/")
+
+    config, _ = parse_connector(skill_md)          # real Pydantic validation
+    from scrapers.extract import extract_items
+    items = extract_items(PAGE, config, "https://shop.example.com/")
+
+    assert len(items) == 2
+    assert items[0].fields["title"] == "Widget"
+    assert items[0].fields["price"] == "£10"
+    assert items[0].image_url == "https://shop.example.com/a.png"
+
+
+def test_generated_connectors_never_request_escalated_actions():
+    """Generation must not be a way to obtain powers review would question."""
+    validated, _ = cg.validate_proposal(GOOD, PAGE)
+    skill_md = cg.render_skill_md(validated, "https://shop.example.com/")
+    config, _ = parse_connector(skill_md)
+    assert [a.value for a in config.allowed_actions] == ["read", "extract"]
+
+
+def test_normalizes_scrapy_pseudo_selectors():
+    """Models reach for Scrapy syntax out of habit. The structural part is
+    usually right, so recover it instead of failing the whole proposal."""
+    assert cg.normalize_selector(".price::text") == ".price"
+    assert cg.normalize_selector("img::attr(src)") == "img"
+    assert cg.normalize_selector("a::attr-href") == "a"
+    assert cg.normalize_selector(" h3 a ") == "h3 a"
+
+
+def test_proposal_with_scrapy_syntax_still_validates():
+    proposal = dict(GOOD, fields={"title": ".title::text", "image": "img::attr(src)"})
+    validated, warnings = cg.validate_proposal(proposal, PAGE)
+    assert validated["fields"] == {"title": ".title", "image": "img"}
+    assert warnings == []

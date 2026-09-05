@@ -55,6 +55,8 @@ type runRequest struct {
 	// engine's stealth mode inside the sandbox; the ladder must never
 	// escalate a connector into evasion on its own.
 	RiskTier string `json:"risk_tier"`
+	// Connector-builder probe (§2a): return the page instead of extracting.
+	ReturnRawHTML bool `json:"return_raw_html"`
 }
 
 func handleRun(cfg sandboxrun.Config, w http.ResponseWriter, r *http.Request) {
@@ -78,9 +80,10 @@ func handleRun(cfg sandboxrun.Config, w http.ResponseWriter, r *http.Request) {
 	}
 
 	specJSON, err := json.Marshal(map[string]any{
-		"raw_skill_md": req.RawSkillMD,
-		"tier":         req.Tier,
-		"risk_tier":    req.RiskTier,
+		"raw_skill_md":    req.RawSkillMD,
+		"tier":            req.Tier,
+		"risk_tier":       req.RiskTier,
+		"return_raw_html": req.ReturnRawHTML,
 	})
 	if err != nil {
 		http.Error(w, "could not build job spec", http.StatusInternalServerError)
