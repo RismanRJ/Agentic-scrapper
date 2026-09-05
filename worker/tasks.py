@@ -18,7 +18,9 @@ import os
 
 import requests
 
+from agents import metadata_map
 from celery_app import app
+from connector.parser import parse_connector
 from db import get_conn
 from storage import BUCKET, get_s3_client
 
@@ -75,6 +77,8 @@ def _run(job_id: str) -> None:
             str(connector_id),
         )
 
+    metadata_by_url = _mapped_metadata(connector_id, raw_skill_md, network_json)
+
     stored = 0
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT storage_bytes_cap FROM quotas WHERE user_id = %s", (owner_id,))
@@ -104,10 +108,26 @@ def _run(job_id: str) -> None:
                 (connector_id, job_id, owner_id, item["image_url"], storage_path, size),
             )
             image_id = cur.fetchone()[0]
-            if item.get("title") or raw_json_ref:
+            # Payload-derived fields win over the DOM-scraped title: §7's
+            # premise is that a site's own JSON is more stable than its markup.
+            mapped = metadata_by_url.get(item["image_url"], {})
+            title = mapped.get("title") or item.get("title")
+            if title or raw_json_ref or mapped:
                 cur.execute(
-                    "INSERT INTO image_metadata (image_id, title, raw_json_ref) VALUES (%s, %s, %s)",
-                    (image_id, item.get("title"), raw_json_ref),
+                    """
+                    INSERT INTO image_metadata
+                        (image_id, title, description, price, currency, tags, raw_json_ref)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        image_id,
+                        title,
+                        mapped.get("description"),
+                        mapped.get("price"),
+                        mapped.get("currency"),
+                        mapped.get("tags") or [],
+                        raw_json_ref,
+                    ),
                 )
             running_total += size
             stored += 1
@@ -128,6 +148,57 @@ def _run(job_id: str) -> None:
             (tier_reached, stats, job_id),
         )
         conn.commit()
+
+
+def _mapped_metadata(connector_id, raw_skill_md: str, payloads: list[dict]) -> dict[str, dict]:
+    """§7: apply the cached JMESPath mapping to captured payloads, deriving it
+    once via the LLM if absent or drifted. Returns {image_url: fields}.
+
+    Never raises: metadata is a bonus on top of the images, so a provider
+    outage or a junk payload must not fail a scrape job.
+    """
+    if not payloads:
+        return {}
+    try:
+        config, _ = parse_connector(raw_skill_md)
+        payload = json.loads(payloads[0]["body"])
+
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT json_field_mapping FROM connector_cache WHERE connector_id = %s",
+                (connector_id,),
+            )
+            row = cur.fetchone()
+            mapping = (row[0] if row else None) or {}
+
+            rows = metadata_map.apply_mapping(payload, mapping) if mapping else []
+            # Derive on first encounter, or re-derive when the site's schema
+            # drifted and the cached mapping now returns mostly nulls.
+            if not mapping or metadata_map.is_stale(rows):
+                derived = metadata_map.derive_mapping(payload, list(config.output_schema))
+                mapping = metadata_map.validate_mapping(derived, payload)
+                if not mapping:
+                    return {}
+                cur.execute(
+                    """
+                    INSERT INTO connector_cache (connector_id, json_field_mapping, updated_at)
+                    VALUES (%s, %s::jsonb, now())
+                    ON CONFLICT (connector_id)
+                    DO UPDATE SET json_field_mapping = EXCLUDED.json_field_mapping,
+                                  updated_at = now()
+                    """,
+                    (connector_id, json.dumps(mapping)),
+                )
+                conn.commit()
+                rows = metadata_map.apply_mapping(payload, mapping)
+
+        # §7 correlation #1: join on the image URL shared between the payload
+        # and the rendered <img src>. Positional matching is deliberately not
+        # used — the doc calls it too fragile.
+        return {r["image_url"]: r for r in rows if r.get("image_url")}
+    except Exception as e:  # noqa: BLE001 - see docstring
+        print(f"metadata mapping skipped for connector {connector_id}: {e}")
+        return {}
 
 
 def _run_sandboxed(job_id: str, raw_skill_md: str, risk_tier: str | None = None) -> tuple[list[dict], int, list[str], list[dict]]:
