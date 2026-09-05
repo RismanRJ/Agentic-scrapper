@@ -30,6 +30,7 @@ into evasion, which is the design doc's explicit rule.
 from __future__ import annotations
 
 import ipaddress
+import json
 import shutil
 import socket
 import subprocess
@@ -39,9 +40,11 @@ from connector.schema import ConnectorConfig, PaginationType
 
 from .extract import extract_items, find_next_page
 from .ladder import ScrapedItem
+from .tier1_requests import _get_page  # size-capped, env-proxy-aware GET
 
 OBSCURA_BIN = "obscura"
 NAV_TIMEOUT_SECONDS = 30
+MAX_CAPTURED_PAYLOADS = 20
 # Bound the captured stdout the same way tier 1 bounds its response body —
 # an oversized rendered page shouldn't be able to blow the container's
 # memory budget just because it arrived via a subprocess instead of requests.
@@ -119,12 +122,80 @@ def fetch(
     return items
 
 
+def capture_network_json(
+    url: str,
+    *,
+    proxy_url: str | None = None,
+    stealth: bool = False,
+    max_payloads: int = MAX_CAPTURED_PAYLOADS,
+) -> list[dict]:
+    """§7: capture the JSON XHR/fetch payloads a page loads.
+
+    ponytail: replays each discovered endpoint URL instead of capturing the
+    original response body. `--dump assets` reports request URLs but no
+    bodies, and the alternative is a full CDP session (obscura serve +
+    Network.getResponseBody) — a websocket dependency plus a server
+    lifecycle inside the ephemeral container. Replay covers plain GET
+    endpoints, which is §7's own example shape (product / pin JSON).
+    Ceiling: misses POST XHRs and endpoints that need the page's session
+    cookies, and costs one extra request per endpoint. Upgrade to the CDP
+    path when a connector actually needs those.
+    """
+    payloads: list[dict] = []
+    for asset in _dump_assets(url, proxy_url=proxy_url, stealth=stealth):
+        if len(payloads) >= max_payloads:
+            break
+        if asset.get("type") not in ("fetch", "xhr"):
+            continue
+        body = _fetch_json(asset.get("url", ""))
+        if body is not None:
+            payloads.append({"url": asset["url"], "body": body})
+    return payloads
+
+
+def _dump_assets(url: str, *, proxy_url: str | None, stealth: bool) -> list[dict]:
+    raw = _run_obscura(url, "assets", proxy_url=proxy_url, stealth=stealth)
+    assets = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            assets.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue  # obscura prefixes progress lines when not fully quiet
+    return assets
+
+
+def _fetch_json(url: str) -> str | None:
+    """Returns the raw response text if it parses as JSON, else None.
+
+    Reuses tier 1's size-capped, env-proxy-aware GET rather than a second
+    HTTP helper. Raw text is kept (not re-serialized) so §7's stored payload
+    stays byte-faithful for recomputing mappings later.
+    """
+    if not url:
+        return None
+    try:
+        text = _get_page(url)
+        json.loads(text)  # validate; discards HTML/error pages
+        return text
+    except Exception:
+        # A failed capture must never fail the scrape job — the items are
+        # the product, this metadata is a bonus.
+        return None
+
+
 def _render(url: str, *, proxy_url: str | None, stealth: bool) -> str:
+    return _run_obscura(url, "html", proxy_url=proxy_url, stealth=stealth)
+
+
+def _run_obscura(url: str, dump: str, *, proxy_url: str | None, stealth: bool) -> str:
     cmd = [
         OBSCURA_BIN,
         "fetch",
         url,
-        "--dump", "html",
+        "--dump", dump,
         "--wait-until", "networkidle2",
         "--timeout", str(NAV_TIMEOUT_SECONDS),
         "--quiet",

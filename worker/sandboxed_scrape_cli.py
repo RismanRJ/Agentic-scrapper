@@ -83,10 +83,19 @@ def main() -> int:
                 "content_type": content_type,
             })
 
+        # §7: only meaningful once a browser engine actually ran — tier 1
+        # never sees XHR traffic, so there's nothing to capture there.
+        network_json = []
+        if result.tier_reached >= 2:
+            network_json = tier2_obscura.capture_network_json(
+                config.base_url, proxy_url=proxy_url, stealth=stealth
+            )
+
         print(json.dumps({
             "items": items_out,
             "tier_reached": result.tier_reached,
             "diagnostics": diagnostics,
+            "network_json": network_json,
         }))
         return 0
     except Exception as e:  # noqa: BLE001 - must always emit valid JSON, never a bare traceback

@@ -59,9 +59,22 @@ def _run(job_id: str) -> None:
         raise ValueError(f"job {job_id} or its connector no longer exists")
     connector_id, raw_skill_md, owner_id, risk_tier = row
 
-    items, tier_reached, diagnostics = _run_sandboxed(job_id, raw_skill_md, risk_tier)
+    items, tier_reached, diagnostics, network_json = _run_sandboxed(job_id, raw_skill_md, risk_tier)
 
     s3 = get_s3_client()
+    # §7: one blob per job. Per-image correlation (payload -> which image)
+    # is the mapping agent's job in the next phase; storing the raw capture
+    # now is what makes recomputing those mappings possible without
+    # re-scraping.
+    raw_json_ref = None
+    if network_json:
+        raw_json_ref = _store(
+            s3,
+            json.dumps(network_json).encode("utf-8"),
+            "application/json",
+            str(connector_id),
+        )
+
     stored = 0
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT storage_bytes_cap FROM quotas WHERE user_id = %s", (owner_id,))
@@ -91,16 +104,21 @@ def _run(job_id: str) -> None:
                 (connector_id, job_id, owner_id, item["image_url"], storage_path, size),
             )
             image_id = cur.fetchone()[0]
-            if item.get("title"):
+            if item.get("title") or raw_json_ref:
                 cur.execute(
-                    "INSERT INTO image_metadata (image_id, title) VALUES (%s, %s)",
-                    (image_id, item["title"]),
+                    "INSERT INTO image_metadata (image_id, title, raw_json_ref) VALUES (%s, %s, %s)",
+                    (image_id, item.get("title"), raw_json_ref),
                 )
             running_total += size
             stored += 1
         conn.commit()
 
-    stats = json.dumps({"items_found": len(items), "items_stored": stored, "diagnostics": diagnostics})
+    stats = json.dumps({
+        "items_found": len(items),
+        "items_stored": stored,
+        "network_payloads_captured": len(network_json),
+        "diagnostics": diagnostics,
+    })
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -112,7 +130,7 @@ def _run(job_id: str) -> None:
         conn.commit()
 
 
-def _run_sandboxed(job_id: str, raw_skill_md: str, risk_tier: str | None = None) -> tuple[list[dict], int, list[str]]:
+def _run_sandboxed(job_id: str, raw_skill_md: str, risk_tier: str | None = None) -> tuple[list[dict], int, list[str], list[dict]]:
     resp = requests.post(
         f"{RUNNER_URL}/run",
         json={"job_id": job_id, "raw_skill_md": raw_skill_md, "tier": 1, "risk_tier": risk_tier},
@@ -135,7 +153,12 @@ def _run_sandboxed(job_id: str, raw_skill_md: str, risk_tier: str | None = None)
     if result.get("exit_code") != 0:
         raise RuntimeError(payload.get("error") or f"sandboxed scrape failed (exit {result.get('exit_code')}): {stdout}")
 
-    return payload.get("items", []), payload.get("tier_reached", 1), list(payload.get("diagnostics", []))
+    return (
+        payload.get("items", []),
+        payload.get("tier_reached", 1),
+        list(payload.get("diagnostics", [])),
+        list(payload.get("network_json", [])),
+    )
 
 
 def _store(s3, content: bytes, content_type: str, connector_id: str) -> str:

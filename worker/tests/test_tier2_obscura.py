@@ -133,6 +133,67 @@ def test_resolved_proxy_is_what_gets_passed_to_obscura(monkeypatch):
     assert "http://egress-proxy:3128" not in seen["cmd"]
 
 
+ASSETS_NDJSON = b"""{"url":"https://example.com/static/app.js","type":"script"}
+{"url":"https://example.com/api/products?page=1","type":"fetch"}
+{"url":"https://example.com/api/reviews","type":"xhr"}
+"""
+
+
+def test_capture_network_json_only_replays_xhr_and_fetch(monkeypatch):
+    monkeypatch.setattr(tier2_obscura, "is_available", lambda: True)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Completed(stdout=ASSETS_NDJSON))
+    fetched = []
+
+    def fake_get_page(url):
+        fetched.append(url)
+        return '{"ok": true}'
+
+    monkeypatch.setattr(tier2_obscura, "_get_page", fake_get_page)
+
+    payloads = tier2_obscura.capture_network_json("https://example.com/")
+
+    # the script asset must not be replayed — only fetch/xhr
+    assert fetched == [
+        "https://example.com/api/products?page=1",
+        "https://example.com/api/reviews",
+    ]
+    assert len(payloads) == 2
+    assert payloads[0]["url"] == "https://example.com/api/products?page=1"
+    assert payloads[0]["body"] == '{"ok": true}'
+
+
+def test_capture_skips_non_json_responses(monkeypatch):
+    monkeypatch.setattr(tier2_obscura, "is_available", lambda: True)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Completed(stdout=ASSETS_NDJSON))
+    monkeypatch.setattr(tier2_obscura, "_get_page", lambda url: "<html>not json</html>")
+
+    assert tier2_obscura.capture_network_json("https://example.com/") == []
+
+
+def test_capture_failure_never_raises(monkeypatch):
+    """Metadata capture is a bonus — it must never fail the scrape job."""
+    monkeypatch.setattr(tier2_obscura, "is_available", lambda: True)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Completed(stdout=ASSETS_NDJSON))
+
+    def boom(url):
+        raise RuntimeError("endpoint exploded")
+
+    monkeypatch.setattr(tier2_obscura, "_get_page", boom)
+    assert tier2_obscura.capture_network_json("https://example.com/") == []
+
+
+def test_capture_respects_max_payloads(monkeypatch):
+    monkeypatch.setattr(tier2_obscura, "is_available", lambda: True)
+    many = b"\n".join(
+        b'{"url":"https://example.com/api/%d","type":"fetch"}' % i for i in range(10)
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Completed(stdout=many))
+    monkeypatch.setattr(tier2_obscura, "_get_page", lambda url: "{}")
+
+    payloads = tier2_obscura.capture_network_json("https://example.com/", max_payloads=3)
+    assert len(payloads) == 3
+
+
 def test_nonzero_exit_raises_with_stderr(monkeypatch):
     config, body = _config()
     monkeypatch.setattr(tier2_obscura, "is_available", lambda: True)

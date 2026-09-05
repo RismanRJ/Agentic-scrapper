@@ -21,7 +21,7 @@ def test_happy_path_returns_items(monkeypatch):
     monkeypatch.setattr(tasks.requests, "post", lambda *a, **k: _FakeResponse(
         {"exit_code": 0, "oom_killed": False, "timed_out": False, "stdout": stdout}
     ))
-    items, tier, diagnostics = tasks._run_sandboxed("job-1", "raw-md")
+    items, tier, diagnostics, network_json = tasks._run_sandboxed("job-1", "raw-md")
     assert len(items) == 1
     assert tier == 1
     assert diagnostics == []
