@@ -26,3 +26,6 @@ frontend/dist/
 # Frontend build artifacts
 frontend/tsconfig.tsbuildinfo
 frontend/dist/
+
+# dev runtime logs
+.dev/
