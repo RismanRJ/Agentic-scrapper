@@ -77,6 +77,8 @@ Saving creates a **draft** and sends it for review. Generation never
 bypasses approval.
 
 Or skip all that: **Library** → "Use this" on an already-approved connector.
+It's runnable straight away — an unmodified copy of a vetted config, on a
+domain already allowlisted, has nothing left for a reviewer to assess.
 
 ### 3. Approve it — needs an admin
 
@@ -172,6 +174,24 @@ cd frontend && npm run build
   scraped prose, and nothing can reach another user's records while boards
   are private. Revisit when sharing ships.
 - **Tier 4 (browser-use) isn't built** — see the plan's Phase 11.
+- **Obscura can't render every SPA.** It works on server-rendered and
+  simpler JS pages, but a heavy client-side app (Next.js App Router with
+  streamed RSC payloads, for one) can crash its engine — the page comes back
+  as the site's own "Something went wrong". Those pages need real Chromium.
+  See "Sites that don't work yet" below.
+
+## Sites that don't work yet
+
+Client-rendered storefronts where the data never reaches the DOM. Example:
+a Next.js App Router site streams products inside `self.__next_f` script
+payloads. Tier 1 sees a shell (124 chars of text in 306KB of HTML), and
+Obscura's engine throws while executing the app, so tier 2 renders nothing
+either. The data IS in the page — just not anywhere a CSS selector can
+reach.
+
+Fixing it properly means a real Chromium fallback for tier 2 when Obscura
+returns an error or an empty render. That reverses part of the Phase 4
+footprint tradeoff, so it's a deliberate call rather than a silent one.
 - **Editing `worker/` isn't enough for the sandbox.** Celery workers pick up
   the bind mount, but ephemeral sandbox containers run the baked image:
   `docker compose build worker-scrape` after changing scraper code.

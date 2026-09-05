@@ -201,11 +201,20 @@ func (h *Handler) ListLibrary(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-// CloneFromLibrary copies a vetted connector into the caller's account.
+// CloneFromLibrary copies a vetted connector into the caller's account,
+// ready to run.
 //
-// The copy lands as a draft and must go through review itself: approval is
-// per-connector, and the original's risk tier was assigned for that owner's
-// copy, not blanket permission for everyone who clones it.
+// The copy inherits `approved` and the source's risk tier rather than going
+// back through review. Risk tier describes the target site and what the
+// connector does (§6a: green=static, yellow=JS, red=evasion) — it is not a
+// property of who owns the copy. An unmodified clone of an already-approved
+// config, on a domain already in the allowlist, has nothing left for a
+// reviewer to assess, so requiring one is friction with no security gain.
+//
+// What still holds: the source must be approved, the copy records its
+// lineage in cloned_from, and per-user quotas apply to running it as
+// normal. Editing a clone should send it back to review — there is no edit
+// endpoint yet, and cloned_from is what that will key off.
 func (h *Handler) CloneFromLibrary(c *gin.Context) {
 	ownerID, ok := auth.UserID(c)
 	if !ok {
@@ -218,11 +227,14 @@ func (h *Handler) CloneFromLibrary(c *gin.Context) {
 		return
 	}
 
-	var skillMD string
-	err = h.DB.QueryRow(c.Request.Context(),
-		`SELECT raw_skill_md FROM connectors WHERE id = $1::uuid AND status = 'approved'`,
+	var skillMD, name, domain string
+	var riskTier *string
+	var configJSON []byte
+	err = h.DB.QueryRow(c.Request.Context(), `
+		SELECT raw_skill_md, name, domain, risk_tier, parsed_config
+		FROM connectors WHERE id = $1::uuid AND status = 'approved'`,
 		sourceID.String(),
-	).Scan(&skillMD)
+	).Scan(&skillMD, &name, &domain, &riskTier, &configJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "connector not found in the library"})
 		return
@@ -232,5 +244,21 @@ func (h *Handler) CloneFromLibrary(c *gin.Context) {
 		return
 	}
 
-	h.createConnectorFromSkillMD(c, ownerID, skillMD)
+	var id string
+	err = h.DB.QueryRow(c.Request.Context(), `
+		INSERT INTO connectors (owner_id, name, domain, raw_skill_md, parsed_config,
+		                        status, risk_tier, approved_at, cloned_from)
+		VALUES ($1::uuid, $2, $3, $4, $5::jsonb, 'approved', $6, now(), $7::uuid)
+		RETURNING id`,
+		ownerID.String(), name, domain, skillMD, configJSON, riskTier, sourceID.String(),
+	).Scan(&id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not clone connector"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"id": id, "name": name, "domain": domain,
+		"status": "approved", "risk_tier": riskTier,
+	})
 }

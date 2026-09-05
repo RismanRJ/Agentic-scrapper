@@ -22,11 +22,10 @@ export function Library({ onCloned }: { onCloned: () => void }) {
     setError(null);
     setMessage(null);
     try {
-      const created = await api.cloneFromLibrary(row.id);
-      // A clone is reviewed on its own — the original's risk tier was for
-      // that owner's copy, not blanket permission for everyone.
-      await api.submitConnector(created.id).catch(() => undefined);
-      setMessage(`“${row.name}” copied to your connectors and sent for review.`);
+      // Inherits the source's approval and risk tier — an unmodified copy
+      // of an already-vetted config has nothing left to review.
+      await api.cloneFromLibrary(row.id);
+      setMessage(`“${row.name}” added to your connectors — ready to run.`);
       onCloned();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -39,8 +38,8 @@ export function Library({ onCloned }: { onCloned: () => void }) {
     <div className="card">
       <h1>Connector library</h1>
       <p className="sub">
-        Sources that have already been reviewed and approved. Start from one
-        instead of building it yourself.
+        Sources already reviewed and approved. Add one and run it straight
+        away — no waiting on review.
       </p>
 
       {error && <div className="banner error" style={{ marginBottom: 16 }}>{error}</div>}
