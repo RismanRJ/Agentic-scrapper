@@ -1,9 +1,10 @@
 """Escalation ladder driver (design doc §3). Each tier is a callable
-`(config, fallback_body) -> list[ScrapedItem]`; tier 1 is real (see
-tier1_requests.py), tiers 2-4 are registered stubs that raise
-NotImplementedError until their phases land. The driver's escalation
-logic — deciding *when* to move up a tier — is real and independently
-testable now, without tiers 2-4 existing (see tests/test_ladder.py).
+`(config, fallback_body) -> list[ScrapedItem]`; tiers 1 and 2 are real (see
+tier1_requests.py, tier2_obscura.py), tiers 3-4 are registered stubs that
+raise NotImplementedError until their phases land. Tier functions are
+injected rather than imported here so the driver's escalation logic stays
+independently testable without any real tier existing (see
+tests/test_ladder.py).
 """
 
 from __future__ import annotations
@@ -31,10 +32,6 @@ class ScrapeResult:
 TierFn = Callable[[ConnectorConfig, str], list[ScrapedItem]]
 
 
-def _tier2_stub(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
-    raise NotImplementedError("tier 2 (Playwright) not yet implemented")
-
-
 def _tier3_stub(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
     raise NotImplementedError("tier 3 (Scrapy) not yet implemented")
 
@@ -52,10 +49,18 @@ def _needs_escalation(items: list[ScrapedItem]) -> bool:
     return len(items) == 0
 
 
-def run_ladder(config: ConnectorConfig, fallback_body: str, tier1_fn: TierFn) -> ScrapeResult:
+def run_ladder(
+    config: ConnectorConfig,
+    fallback_body: str,
+    tier1_fn: TierFn,
+    tier2_fn: TierFn | None = None,
+) -> ScrapeResult:
+    def _tier2_unavailable(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
+        raise NotImplementedError("tier 2 (Obscura) not wired in")
+
     tiers: list[tuple[int, TierFn]] = [
         (1, tier1_fn),
-        (2, _tier2_stub),
+        (2, tier2_fn or _tier2_unavailable),
         (3, _tier3_stub),
         (4, _tier4_stub),
     ]

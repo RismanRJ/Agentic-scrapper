@@ -49,6 +49,36 @@ def test_tier1_zero_items_escalates_through_unavailable_stubs():
     assert any("tier 4 unavailable" in d for d in result.diagnostics)
 
 
+def test_escalates_to_tier2_when_tier1_finds_nothing():
+    """The Phase 4 path: tier 1 sees a JS-rendered shell with no items, so
+    the ladder escalates and tier 2 (Obscura) renders it successfully."""
+    config, body = _config()
+    rendered = [ScrapedItem(image_url="https://example.com/js-rendered.png", title="Rendered")]
+
+    result = run_ladder(
+        config, body,
+        tier1_fn=lambda c, b: [],
+        tier2_fn=lambda c, b: rendered,
+    )
+    assert result.tier_reached == 2
+    assert result.items == rendered
+    assert "tier 1 returned 0 items, escalating" in result.diagnostics
+
+
+def test_tier2_not_used_when_tier1_succeeds():
+    """Tier 2 costs a whole browser engine invocation — it must not run at
+    all when the cheap tier already produced items."""
+    config, body = _config()
+    tier1_items = [ScrapedItem(image_url="https://example.com/cheap.png", title="Cheap")]
+
+    def tier2_must_not_run(c, b):
+        raise AssertionError("tier 2 must not run when tier 1 succeeded")
+
+    result = run_ladder(config, body, tier1_fn=lambda c, b: tier1_items, tier2_fn=tier2_must_not_run)
+    assert result.tier_reached == 1
+    assert result.items == tier1_items
+
+
 def test_tier1_exception_other_than_notimplemented_propagates():
     config, body = _config()
 

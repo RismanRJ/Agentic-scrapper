@@ -51,6 +51,10 @@ type runRequest struct {
 	JobID      string `json:"job_id"`
 	RawSkillMD string `json:"raw_skill_md"`
 	Tier       int    `json:"tier"`
+	// Admin-assigned connector risk tier (§6a). Only "red" unlocks the
+	// engine's stealth mode inside the sandbox; the ladder must never
+	// escalate a connector into evasion on its own.
+	RiskTier string `json:"risk_tier"`
 }
 
 func handleRun(cfg sandboxrun.Config, w http.ResponseWriter, r *http.Request) {
@@ -76,6 +80,7 @@ func handleRun(cfg sandboxrun.Config, w http.ResponseWriter, r *http.Request) {
 	specJSON, err := json.Marshal(map[string]any{
 		"raw_skill_md": req.RawSkillMD,
 		"tier":         req.Tier,
+		"risk_tier":    req.RiskTier,
 	})
 	if err != nil {
 		http.Error(w, "could not build job spec", http.StatusInternalServerError)

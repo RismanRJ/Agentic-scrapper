@@ -24,6 +24,7 @@ import sys
 import requests
 
 from connector.parser import parse_connector
+from scrapers import tier2_obscura
 from scrapers.ladder import run_ladder
 from scrapers.tier1_requests import fetch as tier1_fetch
 
@@ -40,12 +41,27 @@ def main() -> int:
 
     try:
         spec = json.loads(raw_spec)
+        # The ladder escalates internally (tier 1 -> 2 -> ...); this field is
+        # the *starting* tier, and starting anywhere but 1 isn't supported.
         tier = spec.get("tier", 1)
         if tier != 1:
-            raise ValueError(f"sandboxed_scrape_cli only supports tier 1 today, got {tier}")
+            raise ValueError(f"sandboxed_scrape_cli only supports starting at tier 1, got {tier}")
+
+        # Stealth is gated on the connector's admin-assigned risk tier
+        # (§6a): the ladder must never silently escalate a connector into
+        # evasion. Anything that isn't explicitly red runs without it.
+        stealth = spec.get("risk_tier") == "red"
+        # Route the engine's traffic through the same egress allowlist
+        # everything else in the sandbox uses.
+        proxy_url = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
 
         config, fallback_body = parse_connector(spec["raw_skill_md"])
-        result = run_ladder(config, fallback_body, tier1_fn=tier1_fetch)
+        result = run_ladder(
+            config,
+            fallback_body,
+            tier1_fn=tier1_fetch,
+            tier2_fn=lambda c, b: tier2_obscura.fetch(c, b, proxy_url=proxy_url, stealth=stealth),
+        )
 
         items_out = []
         total_bytes = 0

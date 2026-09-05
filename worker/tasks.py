@@ -48,7 +48,7 @@ def _run(job_id: str) -> None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT c.id, c.raw_skill_md, c.owner_id
+            SELECT c.id, c.raw_skill_md, c.owner_id, c.risk_tier
             FROM jobs j JOIN connectors c ON c.id = j.connector_id
             WHERE j.id = %s
             """,
@@ -57,9 +57,9 @@ def _run(job_id: str) -> None:
         row = cur.fetchone()
     if row is None:
         raise ValueError(f"job {job_id} or its connector no longer exists")
-    connector_id, raw_skill_md, owner_id = row
+    connector_id, raw_skill_md, owner_id, risk_tier = row
 
-    items, tier_reached, diagnostics = _run_sandboxed(job_id, raw_skill_md)
+    items, tier_reached, diagnostics = _run_sandboxed(job_id, raw_skill_md, risk_tier)
 
     s3 = get_s3_client()
     stored = 0
@@ -112,10 +112,10 @@ def _run(job_id: str) -> None:
         conn.commit()
 
 
-def _run_sandboxed(job_id: str, raw_skill_md: str) -> tuple[list[dict], int, list[str]]:
+def _run_sandboxed(job_id: str, raw_skill_md: str, risk_tier: str | None = None) -> tuple[list[dict], int, list[str]]:
     resp = requests.post(
         f"{RUNNER_URL}/run",
-        json={"job_id": job_id, "raw_skill_md": raw_skill_md, "tier": 1},
+        json={"job_id": job_id, "raw_skill_md": raw_skill_md, "tier": 1, "risk_tier": risk_tier},
         timeout=RUNNER_HTTP_TIMEOUT,
     )
     resp.raise_for_status()

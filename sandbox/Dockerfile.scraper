@@ -1,10 +1,48 @@
-# Tier 1-3 scraper worker (requests/BS4, Playwright, Scrapy as those land).
-# Tier 4 (browser-use) and CLIP/ML get their own heavier image (Dockerfile.ml,
-# Phase 7) so scrape jobs don't pay ML dependency weight.
+# Tier 1-3 scraper worker (requests/BS4, Obscura for JS rendering, Scrapy as
+# it lands). Tier 4 (browser-use) and CLIP/ML get their own heavier image
+# (Dockerfile.ml, Phase 7) so scrape jobs don't pay ML dependency weight.
+#
+# Tiers 1 and 2 share this one image because escalation happens *inside* a
+# running job (tier 1 finds nothing -> tier 2 renders), so the container has
+# to carry both before it knows which it needs.
 FROM python:3.12-slim
 
 WORKDIR /app
 
+# --- Obscura: the tier-2 JS rendering engine -------------------------------
+# Pinned to an exact release AND verified by checksum, not just "latest":
+# GitHub lets a maintainer delete and re-upload a release asset under the
+# same tag, so version-pinning alone still trusts the maintainer forever.
+# The checksums below were computed from the artifacts we actually reviewed.
+# Bumping the version means re-verifying and updating both hashes.
+#
+# "no-render" variant: skips screenshot/PDF support (~30MB smaller) since
+# tier 2 only needs rendered DOM + network activity, not raster output.
+ARG OBSCURA_VERSION=v0.2.2
+ARG OBSCURA_SHA256_ARM64=6cc7ffd6bb4719c4276fd213b3c77d899d6a0defad4a8f14b15dc79ded16cdcb
+ARG OBSCURA_SHA256_AMD64=a45b15b22b585faa219c201b81ee24382d764c17493f781678e4b2e2036e9ce2
+ARG TARGETARCH
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates; \
+    case "${TARGETARCH}" in \
+        arm64) obscura_arch=aarch64; obscura_sha="${OBSCURA_SHA256_ARM64}" ;; \
+        amd64) obscura_arch=x86_64;  obscura_sha="${OBSCURA_SHA256_AMD64}" ;; \
+        *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/obscura.tar.gz \
+        "https://github.com/h4ckf0r0day/obscura/releases/download/${OBSCURA_VERSION}/obscura-${obscura_arch}-linux-no-render.tar.gz"; \
+    echo "${obscura_sha}  /tmp/obscura.tar.gz" | sha256sum -c -; \
+    tar xzf /tmp/obscura.tar.gz -C /usr/local/bin obscura; \
+    chmod +x /usr/local/bin/obscura; \
+    rm -f /tmp/obscura.tar.gz; \
+    apt-get purge -y curl; \
+    apt-get autoremove -y; \
+    rm -rf /var/lib/apt/lists/*; \
+    obscura --version
+
+# --- Python deps -----------------------------------------------------------
 # No project install step: pytest's rootdir-relative import resolves the
 # local packages (connector/, scrapers/) from the working directory alone,
 # and Celery is invoked the same way — so there's nothing to package here,

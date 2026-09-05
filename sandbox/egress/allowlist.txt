@@ -9,4 +9,7 @@
 #
 # Squid also errors on a completely empty dstdomain file, so keep one entry.
 .example.com
-.books.toscrape.com
+# Covers both books.toscrape.com (tier-1 tests) and quotes.toscrape.com/js/
+# (tier-2 JS-rendering tests). Must be the parent domain, not both children:
+# squid FATALs on redundant parent/child entries (see header note above).
+.toscrape.com
