@@ -22,13 +22,28 @@ mkdir -p "$RUN_DIR"
 # wrong is the single most common way to waste ten minutes here.
 host_url() { python3 -c "import sys;print(sys.argv[1].replace('@postgres:','@localhost:').replace('redis:6379','localhost:6379'))" "$1"; }
 
-load_env() {
+# Host-form URLs are exported ONLY for the Go services. They must never be
+# in the environment during `docker compose up`: compose interpolation
+# prefers the ambient environment over .env, so an exported
+# REDIS_URL=redis://localhost:6379 would be injected into the containers,
+# where "localhost" is the container itself. That silently breaks the
+# workers while the host services look fine.
+load_env_for_go() {
   set -a; source "$ROOT/.env"; set +a
   export DATABASE_URL="$(host_url "$DATABASE_URL")"
   export REDIS_URL="$(host_url "$REDIS_URL")"
   # The browser gets presigned URLs, so they must point at a host it can reach.
   export MINIO_ENDPOINT=localhost:9000
   export MINIO_PUBLIC_HOST=localhost:9000
+}
+
+# Just enough to read config, without rewriting anything.
+db_url_for_migrate() {
+  ( set -a; source "$ROOT/.env"; set +a; host_url "$DATABASE_URL" )
+}
+llm_configured() {
+  ( set -a; source "$ROOT/.env"; set +a
+    [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${LLM_API_KEY:-}" ] || [ "${LLM_PROVIDER:-anthropic}" != "anthropic" ] )
 }
 
 start_go() {
@@ -65,13 +80,12 @@ up)
   echo "   postgres/redis/minio/egress-proxy healthy"
 
   echo "2. migrations"
-  load_env
-  migrate -path gateway/migrations -database "$DATABASE_URL" up 2>&1 | sed 's/^/   /' || true
+  migrate -path gateway/migrations -database "$(db_url_for_migrate)" up 2>&1 | sed 's/^/   /' || true
 
   echo "3. workers"
   docker compose up -d worker-scrape worker-ml >/dev/null
   echo "   worker-scrape (scrape.light) + worker-ml (ml)"
-  if [ -z "${LLM_API_KEY:-}" ] && [ "${LLM_PROVIDER:-anthropic}" = "anthropic" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+  if ! llm_configured; then
     echo "   NOTE: no LLM credentials set — the connector builder will fail."
     echo "         Add to .env:  LLM_PROVIDER=openai"
     echo "                       LLM_BASE_URL=http://ollama:11434/v1"
@@ -80,6 +94,8 @@ up)
   fi
 
   echo "4. go services"
+  # Only now — after every compose command — switch to host-form URLs.
+  load_env_for_go
   cd "$ROOT/gateway"
   start_go api 8081
   start_go orchestrator - \
