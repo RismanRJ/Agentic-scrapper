@@ -32,8 +32,8 @@ class ScrapeResult:
 TierFn = Callable[[ConnectorConfig, str], list[ScrapedItem]]
 
 
-def _tier3_stub(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
-    raise NotImplementedError("tier 3 (Scrapy) not yet implemented")
+def _tier3_unavailable(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
+    raise NotImplementedError("tier 3 (Scrapy) not wired in")
 
 
 def _tier4_stub(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
@@ -54,6 +54,7 @@ def run_ladder(
     fallback_body: str,
     tier1_fn: TierFn,
     tier2_fn: TierFn | None = None,
+    tier3_fn: TierFn | None = None,
 ) -> ScrapeResult:
     def _tier2_unavailable(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
         raise NotImplementedError("tier 2 (Obscura) not wired in")
@@ -61,7 +62,7 @@ def run_ladder(
     tiers: list[tuple[int, TierFn]] = [
         (1, tier1_fn),
         (2, tier2_fn or _tier2_unavailable),
-        (3, _tier3_stub),
+        (3, tier3_fn or _tier3_unavailable),
         (4, _tier4_stub),
     ]
 

@@ -24,7 +24,7 @@ import sys
 import requests
 
 from connector.parser import parse_connector
-from scrapers import tier2_obscura
+from scrapers import tier2_obscura, tier3_scrapy
 from scrapers.ladder import run_ladder
 from scrapers.tier1_requests import fetch as tier1_fetch
 
@@ -61,6 +61,7 @@ def main() -> int:
             fallback_body,
             tier1_fn=tier1_fetch,
             tier2_fn=lambda c, b: tier2_obscura.fetch(c, b, proxy_url=proxy_url, stealth=stealth),
+            tier3_fn=lambda c, b: tier3_scrapy.fetch(c, b, raw_skill_md=spec["raw_skill_md"]),
         )
 
         items_out = []
