@@ -22,3 +22,7 @@ frontend/dist/
 
 .DS_Store
 *.egg-info/
+
+# Frontend build artifacts
+frontend/tsconfig.tsbuildinfo
+frontend/dist/
