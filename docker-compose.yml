@@ -130,6 +130,16 @@ services:
       redis: {condition: service_healthy}
       minio: {condition: service_healthy}
 
+  # Optional local model for the connector builder / metadata mapper, so the
+  # LLM paths are usable with no API key. Started explicitly:
+  #   docker compose --profile local-llm up -d ollama
+  #   docker exec ollama ollama pull qwen2.5:3b
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-llm"]
+    volumes: [ollamamodels:/root/.ollama]
+    networks: [backend]
+
   # CLIP embeddings + NSFW moderation (§4b). Own image and own queue so
   # scrape jobs never pay torch's weight, and ML can scale separately.
   # Not on the sandbox network — it reads stored bytes from MinIO, never
@@ -155,6 +165,7 @@ services:
       minio: {condition: service_healthy}
 
 volumes:
+  ollamamodels:
   pgdata:
   miniodata:
   hfmodels:

@@ -76,7 +76,7 @@ up)
     echo "         Add to .env:  LLM_PROVIDER=openai"
     echo "                       LLM_BASE_URL=http://ollama:11434/v1"
     echo "                       LLM_MODEL=qwen2.5:3b"
-    echo "         then: docker compose up -d ollama && docker exec ollama ollama pull qwen2.5:3b"
+    echo "         then: docker compose --profile local-llm up -d ollama && docker exec ollama ollama pull qwen2.5:3b"
   fi
 
   echo "4. go services"

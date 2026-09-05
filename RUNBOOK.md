@@ -28,9 +28,12 @@ LLM_MODEL=qwen2.5:3b
 For (B):
 
 ```bash
-docker compose up -d ollama
+docker compose --profile local-llm up -d ollama
 docker exec ollama ollama pull qwen2.5:3b
 ```
+
+It sits behind a compose profile so it only starts when you ask for it —
+it's a ~2GB image plus model weights that most runs don't need.
 
 Everything except the builder works with no credentials at all.
 
