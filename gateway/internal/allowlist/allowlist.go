@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -137,9 +138,52 @@ func ApprovedDomains(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
 // which self-heals a crash mid-sync.
 var lastReloaded string
 
+// Guards lastReloaded and the write/reload pair. Sync used to be called
+// only from the orchestrator's single loop; the probe handler now calls it
+// too, and Gin serves handlers concurrently.
+var mu sync.Mutex
+
+// Defaults for the two knobs, owned here so the orchestrator loop and the
+// probe handler cannot drift apart on where the allowlist lives.
+func Path() string {
+	return envOr("ALLOWLIST_PATH", "sandbox/egress/allowlist.txt")
+}
+
+func Container() string {
+	return envOr("EGRESS_PROXY_CONTAINER", "agentic-scrapper-egress-proxy-1")
+}
+
+// SyncDefault is Sync against the configured path and container.
+func SyncDefault(ctx context.Context, db *pgxpool.Pool) (bool, error) {
+	return Sync(ctx, db, Path(), Container())
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 // Sync regenerates the allowlist from approved connectors and makes squid
 // re-read it. Returns whether anything changed.
 func Sync(ctx context.Context, db *pgxpool.Pool, path, container string) (bool, error) {
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Checked first, before the query: a bad path is a misconfiguration, and
+	// it should fail loudly on every call rather than only on the calls that
+	// happen to change something.
+	//
+	// Deliberately does NOT create the directory. This path must be the file
+	// squid bind-mounts; a relative default resolved against the wrong CWD
+	// used to have MkdirAll build a parallel tree, write the correct content
+	// into it, and then reconfigure squid — which re-read the real file and
+	// reported success. Grants silently never landed, and nothing said so.
+	if _, err := os.Stat(filepath.Dir(path)); err != nil {
+		return false, fmt.Errorf("allowlist directory %s: %w", filepath.Dir(path), err)
+	}
+
 	domains, err := ApprovedDomains(ctx, db)
 	if err != nil {
 		return false, err
@@ -151,9 +195,6 @@ func Sync(ctx context.Context, db *pgxpool.Pool, path, container string) (bool, 
 	}
 
 	if current, err := os.ReadFile(path); err != nil || string(current) != desired {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return false, err
-		}
 		if err := os.WriteFile(path, []byte(desired), 0o644); err != nil {
 			return false, err
 		}

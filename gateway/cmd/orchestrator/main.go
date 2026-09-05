@@ -36,9 +36,11 @@ func main() {
 
 	// Reuses the reconciliation ticker rather than adding a service or a
 	// notification channel: approvals are rare and a sub-minute delay before
-	// a newly approved domain becomes reachable is fine.
-	allowlistPath := envOr("ALLOWLIST_PATH", "sandbox/egress/allowlist.txt")
-	proxyContainer := envOr("EGRESS_PROXY_CONTAINER", "agentic-scrapper-egress-proxy-1")
+	// a newly approved domain becomes reachable is fine. Probes are not —
+	// they're synchronous and user-facing, so the probe handler syncs itself
+	// rather than waiting on this tick.
+	allowlistPath := allowlist.Path()
+	proxyContainer := allowlist.Container()
 
 	log.Printf("orchestrator: reconciling stuck jobs every %s (timeout %s)", reconcileInterval, jobTimeout)
 	log.Printf("orchestrator: syncing egress allowlist %s -> %s", allowlistPath, proxyContainer)

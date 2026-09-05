@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rismanj/agentic-scrapper/gateway/internal/allowlist"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/auth"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/skillmd"
 )
@@ -201,13 +202,19 @@ func (h *Handler) ApproveConnector(c *gin.Context) {
 		return
 	}
 
-	// The orchestrator picks the new domain up on its next allowlist sync;
-	// until then the connector is approved but its domain is not yet
-	// reachable from the sandbox.
+	// Open egress now rather than leaving it to the orchestrator's tick:
+	// "approved" that can't reach anything for another 30 seconds is a
+	// confusing state to hand an admin who is about to run a test job. Not
+	// fatal — the tick is still there as the backstop.
+	egress := "open"
+	if _, err := allowlist.SyncDefault(c.Request.Context(), h.DB); err != nil {
+		egress = "pending orchestrator sync: " + err.Error()
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"id": connectorID.String(), "status": status,
 		"risk_tier": req.RiskTier, "domain": domain,
-		"note": "egress allowlist updates on the orchestrator's next sync",
+		"egress": egress,
 	})
 }
 

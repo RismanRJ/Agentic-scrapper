@@ -1,6 +1,9 @@
 package allowlist
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -73,5 +76,22 @@ func TestBuildMarksTheFileGenerated(t *testing.T) {
 	}
 	if !strings.Contains(out, ".example.com\n") {
 		t.Fatalf("missing domain entry:\n%s", out)
+	}
+}
+
+// A relative default path resolved against the wrong working directory used
+// to be silently survivable: MkdirAll built a parallel tree, the correct
+// content was written into it, squid reconfigured off the real (untouched)
+// file and reported success. Probe grants never landed and nothing said so.
+func TestSyncRefusesAPathWhoseDirectoryDoesNotExist(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "not-created-by-us", "allowlist.txt")
+
+	// nil db is fine: the directory check must fail before any query runs.
+	_, err := Sync(context.Background(), nil, missing, "unused-container")
+	if err == nil {
+		t.Fatal("expected an error for a missing allowlist directory, got nil")
+	}
+	if _, statErr := os.Stat(filepath.Dir(missing)); statErr == nil {
+		t.Fatal("Sync created the directory; it must not invent a path squid isn't mounting")
 	}
 }

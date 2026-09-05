@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rismanj/agentic-scrapper/gateway/internal/allowlist"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/auth"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/jobs"
 )
@@ -75,6 +76,17 @@ func (h *Handler) CreateProbe(c *gin.Context) {
 		return
 	}
 
+	// The grant has to reach squid before the job starts, not on the
+	// orchestrator's next tick — the probe would race that tick and die on a
+	// proxy 403 that looks nothing like "your domain isn't approved yet".
+	if _, err := allowlist.SyncDefault(c.Request.Context(), h.DB); err != nil {
+		_, _ = h.DB.Exec(c.Request.Context(),
+			`UPDATE connector_probes SET status='failed', error=$1, finished_at=now() WHERE id=$2::uuid`,
+			"egress allowlist sync failed: "+err.Error(), probeID)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not open egress for this domain"})
+		return
+	}
+
 	if _, err := jobs.EnqueueTask(c.Request.Context(), h.Redis, probeQueue, probeTask,
 		map[string]any{"probe_id": probeID}); err != nil {
 		_, _ = h.DB.Exec(c.Request.Context(),
@@ -87,8 +99,7 @@ func (h *Handler) CreateProbe(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{
 		"id":     probeID,
 		"status": "pending",
-		// The allowlist grant lands on the orchestrator's next sync.
-		"note": "probing; poll this id for the preview",
+		"note":   "probing; poll this id for the preview",
 	})
 }
 

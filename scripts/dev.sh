@@ -97,10 +97,15 @@ up)
   # Only now — after every compose command — switch to host-form URLs.
   load_env_for_go
   cd "$ROOT/gateway"
-  start_go api 8081
-  start_go orchestrator - \
-    ALLOWLIST_PATH="$ROOT/sandbox/egress/allowlist.txt" \
+  # Both the api (probe grants, approvals) and the orchestrator (periodic
+  # resync) write the allowlist, and they run with different CWDs — so the
+  # path has to be absolute for both, not a relative default.
+  egress_env=(
+    ALLOWLIST_PATH="$ROOT/sandbox/egress/allowlist.txt"
     EGRESS_PROXY_CONTAINER=agentic-scrapper-egress-proxy-1
+  )
+  start_go api 8081 "${egress_env[@]}"
+  start_go orchestrator - "${egress_env[@]}"
   start_go runner 8090 \
     SCRAPER_IMAGE=agentic-scrapper-worker-scrape \
     SANDBOX_NETWORK=agentic-scrapper_sandbox \

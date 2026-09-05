@@ -6,3 +6,4 @@
 .fixture-site
 .quotes.toscrape.com
 .www.iana.org
+.www.snitch.com
