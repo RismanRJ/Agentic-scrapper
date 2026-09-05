@@ -68,21 +68,30 @@ def main() -> int:
         total_bytes = 0
         diagnostics = list(result.diagnostics)
         for item in result.items:
-            if total_bytes >= MAX_TOTAL_IMAGE_BYTES:
-                diagnostics.append("stopped downloading: MAX_TOTAL_IMAGE_BYTES reached")
-                break
-            image_b64, content_type, size = _download(item.image_url)
-            if image_b64 is None:
-                diagnostics.append(f"skipped (download failed): {item.image_url}")
-                continue
-            total_bytes += size
-            items_out.append({
-                "image_url": item.image_url,
-                "title": item.title,
+            record = {
+                "fields": item.fields,
                 "source_url": item.source_url,
-                "image_b64": image_b64,
-                "content_type": content_type,
-            })
+                "image_url": item.image_url,
+                "image_b64": None,
+                "content_type": None,
+            }
+
+            # An image is one optional facet of a record. A record with no
+            # image, or whose image fails to download, is still kept — its
+            # fields are the point.
+            if item.image_url:
+                if total_bytes >= MAX_TOTAL_IMAGE_BYTES:
+                    diagnostics.append("stopped downloading images: MAX_TOTAL_IMAGE_BYTES reached")
+                else:
+                    image_b64, content_type, size = _download(item.image_url)
+                    if image_b64 is None:
+                        diagnostics.append(f"image download failed (record kept): {item.image_url}")
+                    else:
+                        total_bytes += size
+                        record["image_b64"] = image_b64
+                        record["content_type"] = content_type
+
+            items_out.append(record)
 
         # §7: only meaningful once a browser engine actually ran — tier 1
         # never sees XHR traffic, so there's nothing to capture there.

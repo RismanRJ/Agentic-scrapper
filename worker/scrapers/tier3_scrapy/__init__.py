@@ -70,8 +70,8 @@ def fetch(
 
     return [
         ScrapedItem(
-            image_url=i["image_url"],
-            title=i.get("title"),
+            fields=i.get("fields") or {},
+            image_url=i.get("image_url"),
             source_url=i.get("source_url"),
         )
         for i in raw_items

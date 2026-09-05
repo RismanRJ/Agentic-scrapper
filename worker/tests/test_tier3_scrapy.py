@@ -50,7 +50,7 @@ def test_returns_items_written_by_the_spider(monkeypatch):
         # the runner writes results to OUTPUT_PATH, not stdout
         with open(kwargs["env"]["OUTPUT_PATH"], "w") as f:
             json.dump(
-                [{"image_url": "https://example.com/a.png", "title": "A",
+                [{"fields": {"title": "A"}, "image_url": "https://example.com/a.png",
                   "source_url": "https://example.com/list"}],
                 f,
             )

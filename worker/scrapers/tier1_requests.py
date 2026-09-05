@@ -95,5 +95,25 @@ def _get_page(url: str) -> str:
                 raise ValueError(f"page response exceeded {MAX_PAGE_BYTES} bytes mid-stream")
             chunks.append(chunk)
 
-        encoding = resp.encoding or "utf-8"
-    return b"".join(chunks).decode(encoding, errors="replace")
+        declared = resp.encoding if "charset=" in resp.headers.get("content-type", "").lower() else None
+    return _decode(b"".join(chunks), declared)
+
+
+def _decode(body: bytes, declared_encoding: str | None) -> str:
+    """Decode a page body without corrupting UTF-8.
+
+    requests follows RFC 2616 and falls back to ISO-8859-1 for any text/*
+    response with no charset — so a UTF-8 page served without one decodes to
+    mojibake ("£" -> "Â£"). resp.apparent_encoding can't help here: it reads
+    resp.content, which is gone once the body was streamed.
+
+    So: honour a charset the server actually declared, else try UTF-8
+    strictly (what the modern web overwhelmingly is) and only fall back to
+    latin-1 when those bytes genuinely aren't UTF-8.
+    """
+    if declared_encoding:
+        return body.decode(declared_encoding, errors="replace")
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("iso-8859-1", errors="replace")

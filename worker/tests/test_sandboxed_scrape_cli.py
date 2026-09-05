@@ -40,7 +40,7 @@ def test_happy_path_downloads_and_encodes_images(monkeypatch, capsys):
     monkeypatch.setenv("JOB_SPEC_JSON", json.dumps({"raw_skill_md": SKILL_MD, "tier": 1}))
     monkeypatch.setattr(
         cli, "tier1_fetch",
-        lambda config, body: [ScrapedItem(image_url="https://example.com/a.png", title="A")],
+        lambda config, body: [ScrapedItem(image_url="https://example.com/a.png", fields={"title": "A"})],
     )
     monkeypatch.setattr(cli, "_download", lambda url: ("ZmFrZQ==", "image/png", 5))
 
@@ -53,21 +53,25 @@ def test_happy_path_downloads_and_encodes_images(monkeypatch, capsys):
     assert out["items"][0]["content_type"] == "image/png"
 
 
-def test_failed_download_is_skipped_not_fatal(monkeypatch, capsys):
+def test_record_survives_a_failed_image_download(monkeypatch, capsys):
     from scrapers.ladder import ScrapedItem
 
     monkeypatch.setenv("JOB_SPEC_JSON", json.dumps({"raw_skill_md": SKILL_MD, "tier": 1}))
     monkeypatch.setattr(
         cli, "tier1_fetch",
-        lambda config, body: [ScrapedItem(image_url="https://example.com/broken.png", title="Broken")],
+        lambda config, body: [ScrapedItem(image_url="https://example.com/broken.png", fields={"title": "Broken"})],
     )
     monkeypatch.setattr(cli, "_download", lambda url: (None, "", 0))
 
     code = cli.main()
     out = json.loads(capsys.readouterr().out)
     assert code == 0
-    assert out["items"] == []
-    assert any("skipped" in d for d in out["diagnostics"])
+    # An image is one optional facet of a record — losing it must not lose
+    # the record, whose fields are the actual payload.
+    assert len(out["items"]) == 1
+    assert out["items"][0]["fields"]["title"] == "Broken"
+    assert out["items"][0]["image_b64"] is None
+    assert any("image download failed" in d for d in out["diagnostics"])
 
 
 class _FakeStreamResponse:

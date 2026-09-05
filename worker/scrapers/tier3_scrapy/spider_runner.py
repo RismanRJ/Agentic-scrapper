@@ -70,8 +70,8 @@ def make_spider(config, fallback_body: str, collected: list):
             page_url = response.url
             for item in extract_items(response.text, config, page_url):
                 collected.append({
+                    "fields": item.fields,
                     "image_url": item.image_url,
-                    "title": item.title,
                     "source_url": item.source_url,
                 })
 

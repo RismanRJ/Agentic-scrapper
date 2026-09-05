@@ -22,6 +22,7 @@ from agents import metadata_map
 from celery_app import app
 from connector.parser import parse_connector
 from db import get_conn
+from pipeline import dedupe, normalize, palette
 from storage import BUCKET, get_s3_client
 
 RUNNER_URL = os.environ.get("RUNNER_URL", "http://runner:8090")
@@ -80,55 +81,77 @@ def _run(job_id: str) -> None:
     metadata_by_url = _mapped_metadata(connector_id, raw_skill_md, network_json)
 
     stored = 0
+    skipped_duplicate = 0
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT storage_bytes_cap FROM quotas WHERE user_id = %s", (owner_id,))
         cap_row = cur.fetchone()
         storage_cap = cap_row[0] if cap_row else None
 
-        cur.execute("SELECT COALESCE(SUM(size_bytes), 0) FROM images WHERE owner_id = %s", (owner_id,))
+        cur.execute("SELECT COALESCE(SUM(size_bytes), 0) FROM items WHERE owner_id = %s", (owner_id,))
         running_total = cur.fetchone()[0]
 
-        for item in items:
-            image_bytes = base64.b64decode(item["image_b64"])
-            size = len(image_bytes)
+        # Dedupe compares against what this owner already has (§4b).
+        cur.execute(
+            "SELECT phash FROM items WHERE owner_id = %s AND phash IS NOT NULL", (owner_id,)
+        )
+        known_phashes = [r[0] for r in cur.fetchall()]
+        cur.execute(
+            "SELECT content_hash FROM items WHERE owner_id = %s AND content_hash IS NOT NULL",
+            (owner_id,),
+        )
+        known_content = {r[0] for r in cur.fetchall()}
 
-            if storage_cap is not None and running_total + size > storage_cap:
+        for item in items:
+            fields = normalize.normalize_fields(item.get("fields") or {}, item.get("source_url"))
+            # Payload-derived fields win over DOM-scraped ones: §7's premise
+            # is that a site's own JSON is more stable than its markup.
+            mapped = metadata_by_url.get(item.get("image_url") or "", {})
+            fields.update({k: v for k, v in mapped.items() if v is not None})
+
+            image_bytes = base64.b64decode(item["image_b64"]) if item.get("image_b64") else None
+            size = len(image_bytes) if image_bytes else 0
+
+            if image_bytes and storage_cap is not None and running_total + size > storage_cap:
                 diagnostics.append(
                     f"stopped storing: owner's storage_bytes_cap ({storage_cap}) would be exceeded"
                 )
                 break
 
-            storage_path = _store(s3, image_bytes, item["content_type"], str(connector_id))
+            # Identity: pixels when we have them, field content otherwise.
+            phash = dedupe.perceptual_hash(image_bytes) if image_bytes else None
+            chash = dedupe.content_hash(fields) if fields else None
+            if phash and dedupe.is_near_duplicate(phash, known_phashes):
+                skipped_duplicate += 1
+                continue
+            if not phash and chash and chash in known_content:
+                skipped_duplicate += 1
+                continue
+
+            storage_path = None
+            palette_colors = None
+            if image_bytes:
+                storage_path = _store(s3, image_bytes, item["content_type"], str(connector_id))
+                palette_colors = palette.extract_palette(image_bytes)
+
             cur.execute(
                 """
-                INSERT INTO images (connector_id, job_id, owner_id, image_url, storage_path, size_bytes, scraped_at)
-                VALUES (%s, %s, %s, %s, %s, %s, now())
-                RETURNING id
+                INSERT INTO items (connector_id, job_id, owner_id, source_url, fields,
+                                   image_url, storage_path, size_bytes, phash, palette,
+                                   content_hash, raw_json_ref, scraped_at)
+                VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s::jsonb, %s, %s, now())
                 """,
-                (connector_id, job_id, owner_id, item["image_url"], storage_path, size),
+                (
+                    connector_id, job_id, owner_id, item.get("source_url"),
+                    json.dumps(fields), item.get("image_url"), storage_path, size,
+                    phash, json.dumps(palette_colors) if palette_colors else None,
+                    chash, raw_json_ref,
+                ),
             )
-            image_id = cur.fetchone()[0]
-            # Payload-derived fields win over the DOM-scraped title: §7's
-            # premise is that a site's own JSON is more stable than its markup.
-            mapped = metadata_by_url.get(item["image_url"], {})
-            title = mapped.get("title") or item.get("title")
-            if title or raw_json_ref or mapped:
-                cur.execute(
-                    """
-                    INSERT INTO image_metadata
-                        (image_id, title, description, price, currency, tags, raw_json_ref)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        image_id,
-                        title,
-                        mapped.get("description"),
-                        mapped.get("price"),
-                        mapped.get("currency"),
-                        mapped.get("tags") or [],
-                        raw_json_ref,
-                    ),
-                )
+
+            if phash:
+                known_phashes.append(phash)
+            if chash:
+                known_content.add(chash)
             running_total += size
             stored += 1
         conn.commit()
@@ -136,6 +159,7 @@ def _run(job_id: str) -> None:
     stats = json.dumps({
         "items_found": len(items),
         "items_stored": stored,
+        "items_deduplicated": skipped_duplicate,
         "network_payloads_captured": len(network_json),
         "diagnostics": diagnostics,
     })

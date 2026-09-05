@@ -17,9 +17,23 @@ from connector.schema import ConnectorConfig
 
 @dataclass
 class ScrapedItem:
-    image_url: str
-    title: str | None = None
+    """One scraped record: whatever fields the connector declared, plus an
+    optional image.
+
+    Images are no longer required. A connector can scrape articles, prices,
+    reviews or listings that have no image at all — `fields` holds whatever
+    its selectors named, and image handling is one optional branch rather
+    than the point of the system.
+    """
+
+    fields: dict = field(default_factory=dict)
+    image_url: str | None = None
     source_url: str | None = None
+
+    @property
+    def title(self) -> str | None:
+        """Convenience for the common case; `title` is just a declared field."""
+        return self.fields.get("title")
 
 
 @dataclass
