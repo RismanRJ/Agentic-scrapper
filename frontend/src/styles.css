@@ -166,3 +166,25 @@ details.raw pre {
 .step.active .n { border-color: var(--accent); color: var(--accent); }
 .step.done .n { background: var(--accent-dim); border-color: var(--accent-dim); color: #06281e; }
 .step .bar { width: 26px; height: 1px; background: var(--line); }
+
+/* --- moodboard --- */
+.board-layout { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: start; }
+.canvas-wrap {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  overflow: auto; background: #0e121b; line-height: 0;
+}
+.inspector { width: 268px; position: sticky; top: 16px; }
+.inspector-img {
+  width: 100%; border-radius: 10px; border: 1px solid var(--line);
+  margin-bottom: 13px; display: block;
+}
+.inspector .src { display: inline-block; margin-top: 12px; color: var(--accent); text-decoration: none; }
+.swatches { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.swatch { width: 26px; height: 26px; border-radius: 7px; border: 1px solid var(--line); }
+button.item.pick {
+  padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit;
+}
+@media (max-width: 900px) {
+  .board-layout { grid-template-columns: 1fr; }
+  .inspector { width: auto; position: static; }
+}

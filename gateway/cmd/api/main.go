@@ -12,6 +12,7 @@ import (
 	"github.com/rismanj/agentic-scrapper/gateway/internal/config"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/db"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/handlers"
+	"github.com/rismanj/agentic-scrapper/gateway/internal/storage"
 )
 
 func main() {
@@ -41,7 +42,15 @@ func main() {
 	}
 	defer rdb.Close()
 
-	h := handlers.New(pool, rdb, cfg.JWTSecret)
+	// Optional: the API still serves boards without it, just without image
+	// URLs, so a MinIO misconfiguration doesn't take the whole API down.
+	store, err := storage.New()
+	if err != nil {
+		log.Printf("object storage unavailable, images will not load: %v", err)
+		store = nil
+	}
+
+	h := handlers.New(pool, rdb, store, cfg.JWTSecret)
 
 	r := gin.Default()
 
@@ -65,6 +74,13 @@ func main() {
 		// Curated library: start from vetted work instead of rebuilding it.
 		authorized.GET("/library", h.ListLibrary)
 		authorized.POST("/library/:id/clone", h.CloneFromLibrary)
+		// Moodboard (§8)
+		authorized.GET("/items", h.ListItems)
+		authorized.GET("/boards", h.ListBoards)
+		authorized.POST("/boards", h.CreateBoard)
+		authorized.GET("/boards/:id", h.GetBoard)
+		authorized.PUT("/boards/:id/layout", h.SaveLayout)
+		authorized.GET("/boards/:id/arrange", h.ArrangeBoard)
 		authorized.POST("/jobs", h.CreateJob)
 		authorized.GET("/jobs/:id", h.GetJob)
 	}

@@ -100,3 +100,34 @@ export const api = {
   cloneFromLibrary: (id: string) =>
     request<Connector>(`/library/${id}/clone`, { method: "POST" }),
 };
+
+export type Item = {
+  id: string;
+  fields: Record<string, string>;
+  image_url: string;
+  palette: string[] | null;
+  source_url: string;
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  z_index: number;
+};
+
+export type Board = { id: string; name: string; item_count?: number; created_at?: string };
+export type BoardDetail = { id: string; name: string; items: Item[] };
+export type LayoutItem = Pick<Item, "x" | "y" | "scale" | "rotation" | "z_index"> & { item_id: string };
+
+export const boards = {
+  listItems: () => request<Item[]>("/items"),
+  list: () => request<Board[]>("/boards"),
+  create: (name: string) =>
+    request<Board>("/boards", { method: "POST", body: JSON.stringify({ name }) }),
+  get: (id: string) => request<BoardDetail>(`/boards/${id}`),
+  saveLayout: (id: string, items: LayoutItem[]) =>
+    request<{ saved: number }>(`/boards/${id}/layout`, {
+      method: "PUT",
+      body: JSON.stringify({ items }),
+    }),
+  arrange: (id: string) => request<{ order: string[] }>(`/boards/${id}/arrange`),
+};

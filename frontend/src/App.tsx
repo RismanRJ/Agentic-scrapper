@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, getToken, setToken, type Connector } from "./api";
 import { Builder } from "./Builder";
 import { Library, RiskPill } from "./Library";
+import { Boards } from "./Boards";
 
-type Tab = "build" | "library" | "mine";
+type Tab = "build" | "library" | "mine" | "boards";
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
@@ -34,6 +35,7 @@ export default function App() {
             <button aria-selected={tab === "mine"} onClick={() => { setTab("mine"); refresh(); }}>
               Mine{connectors.length ? ` (${connectors.length})` : ""}
             </button>
+            <button aria-selected={tab === "boards"} onClick={() => setTab("boards")}>Boards</button>
           </nav>
           <button className="ghost" onClick={() => { setToken(null); setAuthed(false); }}>
             Sign out
@@ -44,6 +46,7 @@ export default function App() {
       {tab === "build" && <Builder onSaved={refresh} />}
       {tab === "library" && <Library onCloned={refresh} />}
       {tab === "mine" && <MyConnectors rows={connectors} onChange={refresh} />}
+      {tab === "boards" && <Boards />}
     </div>
   );
 }
