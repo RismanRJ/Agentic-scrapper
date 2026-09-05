@@ -50,6 +50,19 @@ RUN set -eux; \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# --- Chromium: the tier-2 fallback ---------------------------------------
+# Obscura handles most JS pages at a fraction of this weight, but its engine
+# is incomplete relative to Chromium and throws outright on some heavy
+# client-side apps — leaving the site's own error page instead of content.
+# Chromium is the backstop for those, reached only when Obscura fails or
+# renders nothing (scrapers/tier2.py).
+#
+# Chromium only — installing all three engines would roughly triple this for
+# browsers we never launch. Image size is disk, not startup: the image is
+# cached locally, so per-job container start is unaffected.
+RUN playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY . .
 
 CMD ["celery", "-A", "celery_app", "worker", "--loglevel=info", "-Q", "scrape.light"]

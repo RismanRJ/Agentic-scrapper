@@ -5,5 +5,4 @@
 .books.toscrape.com
 .fixture-site
 .quotes.toscrape.com
-.snitch.com
 .www.iana.org

@@ -24,7 +24,7 @@ import sys
 import requests
 
 from connector.parser import parse_connector
-from scrapers import tier2_obscura, tier3_scrapy
+from scrapers import tier2, tier2_obscura, tier3_scrapy
 from scrapers.ladder import run_ladder
 from scrapers.tier1_requests import fetch as tier1_fetch
 
@@ -70,7 +70,7 @@ def main() -> int:
             config,
             fallback_body,
             tier1_fn=tier1_fetch,
-            tier2_fn=lambda c, b: tier2_obscura.fetch(c, b, proxy_url=proxy_url, stealth=stealth),
+            tier2_fn=lambda c, b: tier2.fetch(c, b, proxy_url=proxy_url, stealth=stealth),
             tier3_fn=lambda c, b: tier3_scrapy.fetch(c, b, raw_skill_md=spec["raw_skill_md"]),
         )
 
@@ -129,15 +129,17 @@ def _probe_html(config, fallback_body: str, proxy_url: str | None, stealth: bool
     JS-rendered. Without that, every SPA would probe as an empty shell and
     the model would be asked to write selectors for markup that isn't there.
     """
-    from scrapers import tier1_requests, tier2_obscura
+    from scrapers import tier1_requests, tier2
 
     html = tier1_requests._get_page(config.base_url)
-    if _looks_js_rendered(html) and tier2_obscura.is_available():
-        try:
-            return tier2_obscura._render(config.base_url, proxy_url=proxy_url, stealth=stealth)
-        except Exception:
-            return html  # fall back to what tier 1 got rather than failing
-    return html
+    if not _looks_js_rendered(html):
+        return html
+    try:
+        # Escalates obscura -> chromium; an engine that renders the site's
+        # own error page counts as a failure, not a result.
+        return tier2.render(config.base_url, proxy_url=proxy_url, stealth=stealth)
+    except Exception:
+        return html  # fall back to what tier 1 got rather than failing outright
 
 
 def _looks_js_rendered(html: str) -> bool:
