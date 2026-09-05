@@ -124,9 +124,34 @@ services:
       redis: {condition: service_healthy}
       minio: {condition: service_healthy}
 
+  # CLIP embeddings + NSFW moderation (§4b). Own image and own queue so
+  # scrape jobs never pay torch's weight, and ML can scale separately.
+  # Not on the sandbox network — it reads stored bytes from MinIO, never
+  # the target site.
+  worker-ml:
+    build:
+      context: ./worker
+      dockerfile: ../sandbox/Dockerfile.ml
+    volumes:
+      - ./worker:/app
+      - hfmodels:/models
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET}
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      minio: {condition: service_healthy}
+
 volumes:
   pgdata:
   miniodata:
+  hfmodels:
 
 networks:
   backend:

@@ -1,0 +1,10 @@
+-r requirements.txt
+
+# CPU-only torch: no CUDA wheels, which keeps the image ~2GB instead of ~6GB.
+# Install with:
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch
+# (see Dockerfile.ml — the index URL can't be expressed per-package here)
+torch>=2.2
+# transformers covers BOTH jobs: CLIP for embeddings and the NSFW classifier
+# for moderation. One ML library rather than adding open_clip alongside it.
+transformers>=4.40

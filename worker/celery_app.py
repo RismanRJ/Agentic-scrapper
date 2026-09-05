@@ -26,4 +26,5 @@ app.conf.update(
     task_protocol=2,
 )
 
+import ml_tasks  # noqa: E402,F401  (registers the `ml` queue task)
 import tasks  # noqa: E402,F401  (registers @app.task functions on import)

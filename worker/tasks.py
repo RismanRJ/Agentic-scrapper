@@ -156,6 +156,15 @@ def _run(job_id: str) -> None:
             stored += 1
         conn.commit()
 
+    # Hand off to the ML queue (§4b): embeddings + moderation run on
+    # worker-ml so torch never blocks a scrape. Failing to enqueue must not
+    # fail a job whose records are already stored.
+    if stored:
+        try:
+            app.send_task("tasks.enrich_items", args=[job_id], queue="ml")
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"ml enrichment not enqueued: {e}")
+
     stats = json.dumps({
         "items_found": len(items),
         "items_stored": stored,
