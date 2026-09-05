@@ -11,6 +11,10 @@ import (
 const contextUserIDKey = "userID"
 const contextRoleKey = "role"
 
+// Must match users.role's CHECK constraint.
+const RoleAdmin = "admin"
+const RoleUser = "user"
+
 func RequireJWT(secret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
@@ -26,6 +30,23 @@ func RequireJWT(secret string) gin.HandlerFunc {
 		}
 		c.Set(contextUserIDKey, claims.UserID)
 		c.Set(contextRoleKey, claims.Role)
+		c.Next()
+	}
+}
+
+// RequireAdmin gates the connector review endpoints (§6b). Risk tier is what
+// unlocks stealth mode for a connector (§6a), so assigning it must be an
+// explicit human decision by someone trusted — never something a connector's
+// owner can set for themselves.
+//
+// Must be chained after RequireJWT, which is what puts the role in context.
+func RequireAdmin() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		role, _ := c.Get(contextRoleKey)
+		if role != RoleAdmin {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "admin role required"})
+			return
+		}
 		c.Next()
 	}
 }

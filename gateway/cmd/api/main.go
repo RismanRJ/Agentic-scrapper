@@ -57,8 +57,20 @@ func main() {
 	{
 		authorized.GET("/connectors", h.ListConnectors)
 		authorized.POST("/connectors", h.CreateConnector)
+		authorized.POST("/connectors/:id/submit", h.SubmitConnector)
 		authorized.POST("/jobs", h.CreateJob)
 		authorized.GET("/jobs/:id", h.GetJob)
+	}
+
+	// §6b review flow. Admin-only: risk tier is what unlocks stealth (§6a),
+	// so it must never be self-assignable by a connector's owner.
+	admin := r.Group("/admin")
+	admin.Use(appauth.RequireJWT(cfg.JWTSecret), appauth.RequireAdmin())
+	{
+		admin.GET("/connectors", h.ListReviewQueue)
+		admin.GET("/connectors/:id", h.ReviewConnector)
+		admin.POST("/connectors/:id/approve", h.ApproveConnector)
+		admin.POST("/connectors/:id/reject", h.RejectConnector)
 	}
 
 	log.Printf("listening on :%s", cfg.Port)

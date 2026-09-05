@@ -1,15 +1,8 @@
-# One domain per line, always in the leading-dot form: `.example.com` matches
-# example.com AND all its subdomains.
-#
-# Squid FATALs on redundant entries — listing both `example.com` and
-# `.example.com`, or both `.example.com` and `.sub.example.com`, aborts startup
-# with "is a subdomain of". So the Phase 3 generator that rebuilds this file
-# from approved connectors must emit the dotted form only, and must collapse any
-# domain that is already covered by a broader entry.
-#
-# Squid also errors on a completely empty dstdomain file, so keep one entry.
-.example.com
-# Covers both books.toscrape.com (tier-1 tests) and quotes.toscrape.com/js/
-# (tier-2 JS-rendering tests). Must be the parent domain, not both children:
-# squid FATALs on redundant parent/child entries (see header note above).
-.toscrape.com
+# GENERATED — do not edit by hand.
+# Rebuilt from approved connectors by the orchestrator; manual edits are
+# overwritten. Dotted form only, parent domains collapse their children
+# (squid rejects redundant entries).
+.books.toscrape.com
+.fixture-site
+.quotes.toscrape.com
+.www.iana.org

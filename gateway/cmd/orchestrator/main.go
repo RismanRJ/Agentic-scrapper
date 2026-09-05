@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/rismanj/agentic-scrapper/gateway/internal/allowlist"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/config"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/db"
 )
@@ -32,13 +34,41 @@ func main() {
 	}
 	defer pool.Close()
 
+	// Reuses the reconciliation ticker rather than adding a service or a
+	// notification channel: approvals are rare and a sub-minute delay before
+	// a newly approved domain becomes reachable is fine.
+	allowlistPath := envOr("ALLOWLIST_PATH", "sandbox/egress/allowlist.txt")
+	proxyContainer := envOr("EGRESS_PROXY_CONTAINER", "agentic-scrapper-egress-proxy-1")
+
 	log.Printf("orchestrator: reconciling stuck jobs every %s (timeout %s)", reconcileInterval, jobTimeout)
+	log.Printf("orchestrator: syncing egress allowlist %s -> %s", allowlistPath, proxyContainer)
 	ticker := time.NewTicker(reconcileInterval)
 	defer ticker.Stop()
 	for {
 		reconcile(ctx, pool)
+		syncAllowlist(ctx, pool, allowlistPath, proxyContainer)
 		<-ticker.C
 	}
+}
+
+func syncAllowlist(ctx context.Context, pool *pgxpool.Pool, path, container string) {
+	changed, err := allowlist.Sync(ctx, pool, path, container)
+	if err != nil {
+		// Never fatal: a stale allowlist blocks new domains, it doesn't
+		// open old ones, so the safe failure mode is to keep serving.
+		log.Printf("allowlist sync error: %v", err)
+		return
+	}
+	if changed {
+		log.Printf("allowlist updated from approved connectors")
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func reconcile(ctx context.Context, pool *pgxpool.Pool) {
