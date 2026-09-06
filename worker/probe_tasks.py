@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -26,6 +27,8 @@ from scrapers.extract import extract_items
 RUNNER_URL = os.environ.get("RUNNER_URL", "http://runner:8090")
 RUNNER_HTTP_TIMEOUT = int(os.environ.get("RUNNER_HTTP_TIMEOUT_SECONDS", "90"))
 SAMPLE_SIZE = 6
+# One orchestrator allowlist tick (30s) plus room for squid to reload.
+ALLOWLIST_SYNC_WAIT_SECONDS = int(os.environ.get("ALLOWLIST_SYNC_WAIT_SECONDS", "40"))
 
 
 @app.task(name="tasks.probe_connector")
@@ -42,7 +45,7 @@ def probe_connector(probe_id: str) -> None:
     url, description = row
 
     try:
-        skill_md, samples = _probe(url, description)
+        skill_md, samples = _probe(probe_id, url, description)
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
@@ -64,23 +67,47 @@ def probe_connector(probe_id: str) -> None:
         raise
 
 
-def _probe(url: str, description: str) -> tuple[str, list[dict]]:
-    html = _fetch_in_sandbox(url)
+def _probe(probe_id: str, url: str, description: str) -> tuple[str, list[dict]]:
+    html, blocked = _fetch_in_sandbox(url)
     if not html.strip():
         raise ValueError("the page returned no HTML to work with")
 
+    try:
+        return _derive(html, url, description, granted=[])
+    except ValueError:
+        # A client-rendered listing fetches its records from an API on
+        # another host. Blocked, the page still renders its chrome and its
+        # own empty state, so nothing here is missing except the records —
+        # and no inspection of the markup distinguishes that from a page
+        # that genuinely has none. Failing to derive selectors while the
+        # page was denied data is the signal. Open what it asked for and
+        # try once more; the retry is also what proves those hosts earned
+        # their place in the connector.
+        if not blocked:
+            raise
+        granted = _grant_probe_domains(probe_id, blocked)
+        if not granted:
+            raise
+        html, _ = _fetch_in_sandbox(url)
+        return _derive(html, url, description, granted)
+
+
+def _derive(
+    html: str, url: str, description: str, granted: list[str]
+) -> tuple[str, list[dict]]:
     proposal = connector_gen.propose(html, url, description)
     validated, warnings = connector_gen.validate_proposal(proposal, html)
     if not validated:
         raise ValueError("could not derive working selectors: " + "; ".join(warnings))
 
-    # A record's picture usually lives on a CDN, not on the page's own
-    # domain, so without this the connector scrapes names and prices and no
-    # images at all. Derived from the page, declared in the skill.md, and
-    # still subject to admin approval before it opens any egress.
-    skill_md = connector_gen.render_skill_md(
-        validated, url, extra_domains=connector_gen.asset_domains(html, validated, url)
-    )
+    # Both kinds of off-domain host a record needs: the CDN its picture
+    # comes from, and any API the page had to reach to have records at all.
+    # Without these the connector scrapes names and prices and no images.
+    # Derived from the page, declared in the skill.md, and still subject to
+    # admin approval before any of it opens egress for a real scrape.
+    extra = connector_gen.asset_domains(html, validated, url)
+    extra += [d for d in granted if d not in extra]
+    skill_md = connector_gen.render_skill_md(validated, url, extra_domains=extra)
 
     # Extract with the generated connector so the preview is real records
     # produced by the actual pipeline, not the model's description of them.
@@ -95,10 +122,14 @@ def _probe(url: str, description: str) -> tuple[str, list[dict]]:
     return skill_md, samples
 
 
-def _fetch_in_sandbox(url: str) -> str:
+def _fetch_in_sandbox(url: str) -> tuple[str, list[str]]:
     """Reuse the runner's ephemeral container. A throwaway connector whose
     only job is to hand back the page: `html` is a special item selector the
-    sandboxed CLI understands as "return the raw page"."""
+    sandboxed CLI understands as "return the raw page".
+
+    Returns the page plus the hosts whose data requests the egress proxy
+    refused, which is what makes a second, wider probe possible.
+    """
     parsed = urlparse(url)
     probe_skill_md = (
         "---\n"
@@ -140,7 +171,40 @@ def _fetch_in_sandbox(url: str) -> str:
     html = payload.get("raw_html") or ""
     if not html:
         raise RuntimeError("probe returned no page content")
-    return html
+    return html, list(payload.get("candidate_domains") or [])
+
+
+def _grant_probe_domains(probe_id: str, domains: list[str]) -> list[str]:
+    """Open the hosts this probe's page asked for, for this probe's TTL.
+
+    Written as probe rows so they expire on the same clock as the probe's
+    own grant and appear in the same place a reviewer already looks. This
+    is still scoped to the sandbox: squid refuses every private, loopback
+    and link-local destination regardless of what is on this list.
+    """
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT owner_id, url FROM connector_probes WHERE id=%s", (probe_id,)
+        )
+        row = cur.fetchone()
+        if row is None:
+            return []
+        owner_id, probe_url = row
+        for domain in domains:
+            cur.execute(
+                """
+                INSERT INTO connector_probes (owner_id, url, domain, description, status)
+                VALUES (%s, %s, %s, %s, 'succeeded')
+                """,
+                (owner_id, probe_url, domain, f"data host for {probe_url}"),
+            )
+        conn.commit()
+
+    # ponytail: waits for the orchestrator's allowlist tick rather than
+    # asking it to sync now. A probe already takes minutes; add an explicit
+    # sync endpoint if that stops being true.
+    time.sleep(ALLOWLIST_SYNC_WAIT_SECONDS)
+    return domains
 
 
 def _probe_job_id() -> str:

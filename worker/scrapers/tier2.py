@@ -60,8 +60,19 @@ def fetch(
     return items
 
 
-def render(url: str, *, proxy_url: str | None = None, stealth: bool = False) -> str:
-    """Render a page, escalating engines until one produces real content."""
+def render(
+    url: str,
+    *,
+    proxy_url: str | None = None,
+    stealth: bool = False,
+    blocked_hosts: set[str] | None = None,
+) -> str:
+    """Render a page, escalating engines until one produces real content.
+
+    `blocked_hosts` is filled with the hosts whose data requests failed —
+    only chromium reports these, which is fine: it is the engine that runs
+    when a page is heavy enough to fetch its content from an API.
+    """
     attempts: list[str] = []
 
     if tier2_obscura.is_available():
@@ -75,7 +86,9 @@ def render(url: str, *, proxy_url: str | None = None, stealth: bool = False) -> 
 
     if tier2_playwright.is_available():
         try:
-            return tier2_playwright.render(url, proxy_url=proxy_url, stealth=stealth)
+            return tier2_playwright.render(
+                url, proxy_url=proxy_url, stealth=stealth, blocked_hosts=blocked_hosts
+            )
         except Exception as e:
             attempts.append(f"chromium failed: {str(e)[:160]}")
     else:

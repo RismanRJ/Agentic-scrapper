@@ -62,8 +62,18 @@ def main() -> int:
         # is the whole point. Runs through the identical sandbox: a
         # user-supplied URL is exactly the untrusted input it exists for.
         if spec.get("return_raw_html"):
-            html = _probe_html(config, fallback_body, proxy_url, stealth)
-            print(json.dumps({"raw_html": html, "tier_reached": 1, "diagnostics": [], "items": []}))
+            blocked: set[str] = set()
+            html = _probe_html(config, fallback_body, proxy_url, stealth, blocked)
+            print(json.dumps({
+                "raw_html": html,
+                "tier_reached": 1,
+                "diagnostics": [],
+                "items": [],
+                # Hosts the page needed data from and could not reach. The
+                # builder re-probes with these opened, so a client-rendered
+                # listing yields products instead of its own empty state.
+                "candidate_domains": _content_hosts(blocked, config.base_url),
+            }))
             return 0
 
         result = run_ladder(
@@ -131,33 +141,76 @@ def main() -> int:
         return 1
 
 
-def _probe_html(config, fallback_body: str, proxy_url: str | None, stealth: bool) -> str:
-    """Fetch a page for the connector builder, escalating the same way a
-    scrape does: cheap request first, browser engine only if the page looks
-    JS-rendered. Without that, every SPA would probe as an empty shell and
-    the model would be asked to write selectors for markup that isn't there.
-    """
-    from scrapers import tier1_requests, tier2
+# Hosts that never carry the records a connector is for. Opening egress to
+# an analytics or ads endpoint buys nothing and widens the sandbox, so they
+# are dropped before anyone is asked to approve them.
+TRACKER_FRAGMENTS = (
+    "google-analytics", "googletagmanager", "googlesyndication", "doubleclick",
+    "google.com", "gstatic.com", "facebook.", "facebook.net", "clevertap",
+    "firebase", "firebaseinstallations", "segment.", "hotjar", "sentry",
+    "newrelic", "mixpanel", "amplitude", "branch.io", "appsflyer", "criteo",
+    "bing.com", "clarity.ms", "tiktok", "snapchat", "pinterest",
+)
+MAX_CANDIDATE_DOMAINS = 5
 
-    html = tier1_requests._get_page(config.base_url)
-    if not _looks_js_rendered(html):
-        return html
+
+def _content_hosts(hosts: set[str], base_url: str) -> list[str]:
+    """Blocked data hosts that plausibly serve content, not telemetry."""
+    from urllib.parse import urlparse
+
+    page_host = urlparse(base_url).hostname or ""
+    out = [
+        h for h in sorted(hosts)
+        if h != page_host and not any(f in h for f in TRACKER_FRAGMENTS)
+    ]
+    return out[:MAX_CANDIDATE_DOMAINS]
+
+
+def _probe_html(
+    config,
+    fallback_body: str,
+    proxy_url: str | None,
+    stealth: bool,
+    blocked_hosts: set[str] | None = None,
+) -> str:
+    """Fetch a page for the connector builder, rendered.
+
+    A scrape escalates tier 1 -> tier 2 to avoid paying for a browser it
+    may not need. A probe runs once and everything downstream depends on
+    seeing what a visitor sees, so it renders up front.
+
+    It used to guess, escalating only when the raw HTML looked "too short
+    to be real". That threshold is unguessable: a listing whose data was
+    refused returns a couple hundred characters of chrome around an empty
+    state and reads as a perfectly normal page, so the browser never ran,
+    nothing recorded which host the page had been denied, and the model was
+    handed a shell with no records in it.
+    """
+    from scrapers import tier1_requests, tier2, tier2_playwright
+
+    # Chromium first, not obscura-then-chromium as a scrape does. Two
+    # reasons, both specific to probing: it is the only engine that reports
+    # which hosts the page was denied, and obscura "succeeding" is not the
+    # same as the page being right — a listing whose API was refused still
+    # renders a full navigation, so it never looks empty enough to escalate,
+    # and the probe would settle for a page with no records in it.
+    if tier2_playwright.is_available():
+        try:
+            return tier2_playwright.render(
+                config.base_url,
+                proxy_url=proxy_url,
+                stealth=stealth,
+                blocked_hosts=blocked_hosts,
+            )
+        except Exception:
+            pass
+
     try:
-        # Escalates obscura -> chromium; an engine that renders the site's
-        # own error page counts as a failure, not a result.
         return tier2.render(config.base_url, proxy_url=proxy_url, stealth=stealth)
     except Exception:
-        return html  # fall back to what tier 1 got rather than failing outright
-
-
-def _looks_js_rendered(html: str) -> bool:
-    """A shell page: almost no text, but plenty of script."""
-    from bs4 import BeautifulSoup
-
-    soup = BeautifulSoup(html, "html.parser")
-    for tag in soup(["script", "style", "noscript"]):
-        tag.decompose()
-    return len(soup.get_text(strip=True)) < 200
+        # Rendering can fail outright (no engine installed, a hard crash).
+        # A plain fetch is worse than a render but far better than nothing.
+        return tier1_requests._get_page(config.base_url)
 
 
 def _download(url: str) -> tuple[str | None, str, int]:

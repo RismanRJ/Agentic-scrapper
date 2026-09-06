@@ -28,8 +28,21 @@ def is_available() -> bool:
         return False
 
 
-def render(url: str, *, proxy_url: str | None = None, stealth: bool = False) -> str:
-    """Return the page's HTML after Chromium has run its JavaScript."""
+def render(
+    url: str,
+    *,
+    proxy_url: str | None = None,
+    stealth: bool = False,
+    blocked_hosts: set[str] | None = None,
+) -> str:
+    """Return the page's HTML after Chromium has run its JavaScript.
+
+    `blocked_hosts`, when given, collects the hosts whose XHR/fetch calls
+    failed. On a client-rendered listing that set is the difference between
+    a page and an empty state: the products come from an API on another
+    domain, the egress allowlist refuses it, and the site renders its own
+    "nothing here" screen with no indication of why.
+    """
     from playwright.sync_api import sync_playwright
 
     launch: dict = {
@@ -58,6 +71,8 @@ def render(url: str, *, proxy_url: str | None = None, stealth: bool = False) -> 
                 viewport={"width": 1440, "height": 1000},
             )
             page = context.new_page()
+            if blocked_hosts is not None:
+                page.on("requestfailed", lambda r: _note_failed(r, blocked_hosts))
             page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
             try:
                 page.wait_for_load_state("networkidle", timeout=NAV_TIMEOUT_MS)
@@ -71,6 +86,21 @@ def render(url: str, *, proxy_url: str | None = None, stealth: bool = False) -> 
             return page.content()
         finally:
             browser.close()
+
+
+def _note_failed(request, sink: set[str]) -> None:
+    """Record the host of a failed data request.
+
+    Only xhr/fetch: a blocked tracking pixel or font is noise here, and the
+    question this answers is "what data did the page need and not get".
+    """
+    if request.resource_type not in ("xhr", "fetch"):
+        return
+    from urllib.parse import urlparse
+
+    host = urlparse(request.url).hostname
+    if host:
+        sink.add(host)
 
 
 def _scroll(page) -> None:

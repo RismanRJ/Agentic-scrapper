@@ -135,4 +135,24 @@ def test_stealth_and_proxy_are_passed_to_both_engines(monkeypatch):
 
     tier2.render("https://example.com/", proxy_url="http://p:3128", stealth=True)
     assert seen["obscura"] == {"proxy_url": "http://p:3128", "stealth": True}
-    assert seen["chromium"] == {"proxy_url": "http://p:3128", "stealth": True}
+    # chromium additionally reports blocked data hosts; proxy and stealth
+    # must still reach it unchanged.
+    assert seen["chromium"]["proxy_url"] == "http://p:3128"
+    assert seen["chromium"]["stealth"] is True
+
+
+def test_blocked_hosts_are_collected_from_chromium(monkeypatch):
+    """The set the connector builder reads to discover a listing's API."""
+    sink: set[str] = set()
+    monkeypatch.setattr(tier2.tier2_obscura, "is_available", lambda: True)
+    monkeypatch.setattr(tier2.tier2_obscura, "_render", lambda *a, **k: CRASHED_SPA)
+    monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
+
+    def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None):
+        blocked_hosts.add("api.example.net")
+        return REAL_PAGE
+
+    monkeypatch.setattr(tier2.tier2_playwright, "render", fake_render)
+
+    tier2.render("https://example.com/", blocked_hosts=sink)
+    assert sink == {"api.example.net"}
