@@ -20,21 +20,31 @@ from db import get_conn
 def scope_connector(connector_id: str) -> None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT scope_request, raw_skill_md, run_every_days, retention_days, "
-            "notify_on_finish FROM connectors WHERE id = %s",
+            """
+            SELECT c.scope_request, c.raw_skill_md, c.run_every_minutes,
+                   c.retention_days, c.notify_on_finish,
+                   p.min_interval_minutes, p.name
+            FROM connectors c
+            JOIN users u ON u.id = c.owner_id
+            JOIN plans p ON p.code = u.plan_code
+            WHERE c.id = %s
+            """,
             (connector_id,),
         )
         row = cur.fetchone()
     if row is None:
         return
-    request, raw_skill_md, run_every, retention, notify = row
+    request, raw_skill_md, run_every, retention, notify, min_interval, plan_name = row
     if not request:
         return
 
     try:
-        result = capabilities.scope(request, _current_settings(
-            raw_skill_md, run_every, retention, notify
-        ))
+        result = capabilities.scope(
+            request,
+            _current_settings(raw_skill_md, run_every, retention, notify),
+            min_interval_minutes=min_interval,
+            plan_name=plan_name,
+        )
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 "UPDATE connectors SET scope_status='ready', scope_result=%s::jsonb, "
@@ -52,14 +62,14 @@ def scope_connector(connector_id: str) -> None:
         raise
 
 
-def _current_settings(raw_skill_md: str, run_every: int, retention: int, notify: bool) -> dict:
+def _current_settings(raw_skill_md: str, run_every_minutes: int, retention: int, notify: bool) -> dict:
     """What the connector is set to now, in the catalogue's own terms.
 
     Given to the model so it proposes changes rather than restating the
     config, and so "scrape one more page" resolves against a real number.
     """
     settings = {
-        "run_every_days": run_every,
+        "run_every_minutes": run_every_minutes,
         "retention_days": retention,
         "notify_on_finish": notify,
     }

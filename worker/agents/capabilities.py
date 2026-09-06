@@ -61,12 +61,16 @@ CAPABILITIES: dict[str, dict] = {
             "opens any egress."
         ),
     },
-    "run_every_days": {
+    "run_every_minutes": {
         "type": "int",
-        "label": "Run automatically every N days",
+        "label": "Run automatically every",
         "min": 0,
-        "max": 365,
-        "help": "0 keeps it manual.",
+        "max": 525600,
+        "unit": "minutes",
+        "help": (
+            "Minutes between automatic runs; 0 keeps it manual. How small "
+            "this can go is set by the account's plan."
+        ),
     },
     "retention_days": {
         "type": "int",
@@ -88,7 +92,7 @@ CAPABILITIES: dict[str, dict] = {
 LIMITS = [
     "Cannot log in, submit forms, click buttons, or solve captchas — a "
     "connector reads and extracts only.",
-    "Cannot run more often than once a day, or keep data longer than 7 days.",
+    "Cannot keep scraped data longer than 7 days.",
     "Cannot scrape a different site: that is a new connector, not an edit.",
     "Cannot write to the target site, place orders, or send anything.",
     "Cannot bypass a paywall or access anything behind authentication.",
@@ -96,7 +100,8 @@ LIMITS = [
 ]
 
 
-def scope(request: str, current: dict) -> dict:
+def scope(request: str, current: dict, min_interval_minutes: int = 1440,
+          plan_name: str = "current") -> dict:
     """Map a change request onto the catalogue.
 
     Returns {"changes": [...], "unsupported": [...], "summary": str} where
@@ -145,7 +150,17 @@ def scope(request: str, current: dict) -> dict:
         + (f" Range {spec['min']}–{spec['max']}." if "min" in spec else "")
         for name, spec in CAPABILITIES.items()
     )
-    limits = "\n".join(f"- {limit}" for limit in LIMITS)
+    # The plan's floor is a real limit and belongs with the others, or the
+    # model cheerfully proposes a 15-minute schedule the account cannot buy
+    # and the user finds out at save time.
+    limits = "\n".join(
+        f"- {limit}" for limit in [
+            *LIMITS,
+            f"On the {plan_name} plan a connector cannot run more often than "
+            f"every {min_interval_minutes} minutes. A tighter schedule is not "
+            f"a setting — it needs a higher plan, so say so.",
+        ]
+    )
 
     system = (
         "You configure a web-scraping connector. You do not write code and "
@@ -166,11 +181,22 @@ def scope(request: str, current: dict) -> dict:
         f"Current configuration:\n{current}\n\n"
         f"The user wants:\n{request}"
     )
-    return validate(llm.complete_json(system, user, schema))
+    return validate(
+        llm.complete_json(system, user, schema),
+        min_interval_minutes=min_interval_minutes,
+        plan_name=plan_name,
+    )
 
 
-def validate(proposal: dict) -> dict:
-    """Keep only changes naming a real capability, with a usable value."""
+def validate(proposal: dict, min_interval_minutes: int = 1440,
+             plan_name: str = "current") -> dict:
+    """Keep only changes naming a real capability, with a usable value.
+
+    The plan floor is enforced here as well as in the prompt: a model that
+    proposes an unaffordable schedule anyway would otherwise render a
+    control the API then refuses, which is a worse experience than being
+    told up front which plan it needs.
+    """
     changes = []
     dropped = []
 
@@ -181,6 +207,7 @@ def validate(proposal: dict) -> dict:
             # The failure this exists for: a plausible-sounding setting that
             # nothing implements would render as a control promising it.
             dropped.append({
+                "field": field,
                 "request": f"{field}",
                 "reason": "not something this platform can configure",
             })
@@ -188,7 +215,18 @@ def validate(proposal: dict) -> dict:
 
         value, problem = _coerce(spec, change.get("value"))
         if problem:
-            dropped.append({"request": str(field), "reason": problem})
+            dropped.append({"field": field, "request": str(field), "reason": problem})
+            continue
+
+        if field == "run_every_minutes" and 0 < value < min_interval_minutes:
+            dropped.append({
+                "field": field,
+                "request": f"run every {value} minutes",
+                "reason": (
+                    f"the {plan_name} plan allows at most one run every "
+                    f"{min_interval_minutes} minutes — this needs a higher plan"
+                ),
+            })
             continue
 
         changes.append({
@@ -199,13 +237,21 @@ def validate(proposal: dict) -> dict:
             "help": spec["help"],
         })
 
-    unsupported = [
+    # A model that both proposes a change AND lists it as impossible would
+    # show the user the same refusal twice. Ours wins: it is checked against
+    # the account's actual plan rather than restated from the prompt.
+    dropped_fields = {d.get("field") for d in dropped if d.get("field")}
+    from_model = [
         {
             "request": str(u.get("request", ""))[:300],
             "reason": str(u.get("reason", ""))[:400],
         }
         for u in (proposal.get("unsupported") or [])
-    ] + dropped
+        if not any(f in str(u.get("request", "")) for f in dropped_fields)
+    ]
+    unsupported = from_model + [
+        {"request": d["request"], "reason": d["reason"]} for d in dropped
+    ]
 
     return {
         "summary": str(proposal.get("summary", ""))[:600],

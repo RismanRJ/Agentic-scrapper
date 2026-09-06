@@ -23,11 +23,11 @@ import (
 )
 
 type Config struct {
-	Image           string        // e.g. "agentic-scrapper-worker-scrape"
-	Network         string        // e.g. "sandbox" — the internal, no-egress-by-default network
-	HostSeccompPath string        // path as seen by the DOCKER DAEMON (host path, not this container's)
-	MemoryLimit     string        // docker --memory syntax, e.g. "256m"
-	CPULimit        string        // docker --cpus syntax, e.g. "0.5"
+	Image           string // e.g. "agentic-scrapper-worker-scrape"
+	Network         string // e.g. "sandbox" — the internal, no-egress-by-default network
+	HostSeccompPath string // path as seen by the DOCKER DAEMON (host path, not this container's)
+	MemoryLimit     string // docker --memory syntax, e.g. "256m"
+	CPULimit        string // docker --cpus syntax, e.g. "0.5"
 	PidsLimit       int
 	Timeout         time.Duration
 	ProxyURL        string // egress-proxy address, e.g. "http://egress-proxy:3128"

@@ -104,3 +104,67 @@ def test_a_missing_value_is_still_reported_not_silently_applied():
     })
     assert out["changes"] == []
     assert out["unsupported"]
+
+
+# --- plan limits ------------------------------------------------------------
+
+def test_a_schedule_the_plan_cannot_buy_is_refused_with_the_reason():
+    """Rendering a control the API then rejects is worse than saying up
+    front which plan it needs — this is the moment someone decides to
+    upgrade."""
+    out = cap.validate(
+        {
+            "summary": "s",
+            "changes": [{"field": "run_every_minutes", "value": 15, "reason": "fresh data"}],
+            "unsupported": [],
+        },
+        min_interval_minutes=1440,
+        plan_name="Free",
+    )
+    assert out["changes"] == []
+    reason = out["unsupported"][0]["reason"]
+    assert "Free" in reason and "1440" in reason
+
+
+def test_a_schedule_within_the_plan_is_allowed():
+    out = cap.validate(
+        {
+            "summary": "s",
+            "changes": [{"field": "run_every_minutes", "value": 60, "reason": "hourly"}],
+            "unsupported": [],
+        },
+        min_interval_minutes=60,
+        plan_name="Hourly",
+    )
+    assert out["changes"][0]["value"] == 60
+
+
+def test_manual_is_never_gated_by_plan():
+    out = cap.validate(
+        {
+            "summary": "s",
+            "changes": [{"field": "run_every_minutes", "value": 0, "reason": "manual"}],
+            "unsupported": [],
+        },
+        min_interval_minutes=1440,
+        plan_name="Free",
+    )
+    assert out["changes"][0]["value"] == 0
+
+
+def test_a_refusal_is_not_shown_twice():
+    """The model often both proposes a change and lists it as impossible.
+    Ours is the one checked against the real plan, so it is the one kept."""
+    out = cap.validate(
+        {
+            "summary": "s",
+            "changes": [{"field": "run_every_minutes", "value": 15, "reason": "fresh"}],
+            "unsupported": [
+                {"request": "run_every_minutes: 15", "reason": "needs a higher tier"}
+            ],
+        },
+        min_interval_minutes=1440,
+        plan_name="Free",
+    )
+    assert len(out["unsupported"]) == 1
+    assert "Free" in out["unsupported"][0]["reason"]

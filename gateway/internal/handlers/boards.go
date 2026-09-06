@@ -14,17 +14,17 @@ import (
 )
 
 type itemRow struct {
-	ID       string            `json:"id"`
-	Fields   map[string]any    `json:"fields"`
-	ImageURL string            `json:"image_url"` // presigned, from our stored copy
-	Palette  []string          `json:"palette"`
-	Source   string            `json:"source_url"`
+	ID       string         `json:"id"`
+	Fields   map[string]any `json:"fields"`
+	ImageURL string         `json:"image_url"` // presigned, from our stored copy
+	Palette  []string       `json:"palette"`
+	Source   string         `json:"source_url"`
 	// Canvas transform; only meaningful for items already on a board.
-	X        float64           `json:"x"`
-	Y        float64           `json:"y"`
-	Scale    float64           `json:"scale"`
-	Rotation float64           `json:"rotation"`
-	ZIndex   int               `json:"z_index"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Scale    float64 `json:"scale"`
+	Rotation float64 `json:"rotation"`
+	ZIndex   int     `json:"z_index"`
 }
 
 // ListItems returns the caller's scraped records — the pool a board is built

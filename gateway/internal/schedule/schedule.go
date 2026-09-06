@@ -8,7 +8,6 @@ package schedule
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"time"
 
@@ -20,9 +19,11 @@ import (
 	"github.com/rismanj/agentic-scrapper/gateway/internal/storage"
 )
 
-// A run per tick per connector at most. Scheduling is a daily-granularity
-// feature, so there is no reason to hunt for more than a handful at a time,
-// and a cap keeps one very stale account from filling the queue.
+// How many due connectors one tick will start. The tick runs every 30s and
+// the tightest plan allows a 15-minute cadence, so this is a burst limit
+// rather than a throughput limit: it stops a backlog of never-run
+// connectors from filling the queue in one go, and the next tick takes the
+// rest. Per-account limits are still enforced separately by quota.
 const MaxRunsPerTick = 10
 
 // Due enqueues a run for every approved connector whose cadence has come
@@ -40,9 +41,9 @@ func Due(ctx context.Context, db *pgxpool.Pool, rdb *redis.Client) {
 		WHERE id IN (
 		  SELECT id FROM connectors
 		  WHERE status = 'approved'
-		    AND run_every_days > 0
+		    AND run_every_minutes > 0
 		    AND (last_run_at IS NULL
-		         OR last_run_at < now() - (run_every_days || ' days')::interval)
+		         OR last_run_at < now() - (run_every_minutes || ' minutes')::interval)
 		  ORDER BY last_run_at NULLS FIRST
 		  LIMIT $1
 		  FOR UPDATE SKIP LOCKED
@@ -149,9 +150,4 @@ func Retain(ctx context.Context, db *pgxpool.Pool, store *storage.Store) {
 		return
 	}
 	log.Printf("retention: removed %d expired item(s)", tag.RowsAffected())
-}
-
-// Describe is used by tests and logs to state the policy in one line.
-func Describe(retentionDays int) string {
-	return fmt.Sprintf("items are deleted %d day(s) after they are scraped", retentionDays)
 }

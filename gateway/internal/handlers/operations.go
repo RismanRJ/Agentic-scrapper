@@ -26,6 +26,7 @@ import (
 
 	"github.com/rismanj/agentic-scrapper/gateway/internal/auth"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/jobs"
+	"github.com/rismanj/agentic-scrapper/gateway/internal/plans"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/skillmd"
 )
 
@@ -36,10 +37,10 @@ const MaxRetentionDays = 7
 
 type connectorSettings struct {
 	// Pointers so "not mentioned" and "set to zero" stay distinguishable —
-	// run_every_days = 0 means manual, and is a value someone chooses.
-	RunEveryDays   *int  `json:"run_every_days"`
-	RetentionDays  *int  `json:"retention_days"`
-	NotifyOnFinish *bool `json:"notify_on_finish"`
+	// run_every_minutes = 0 means manual, and is a value someone chooses.
+	RunEveryMinutes *int  `json:"run_every_minutes"`
+	RetentionDays   *int  `json:"retention_days"`
+	NotifyOnFinish  *bool `json:"notify_on_finish"`
 }
 
 // UpdateConnector changes operational settings. Never the scrape config.
@@ -60,9 +61,26 @@ func (h *Handler) UpdateConnector(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid settings payload"})
 		return
 	}
-	if req.RunEveryDays != nil && (*req.RunEveryDays < 0 || *req.RunEveryDays > 365) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "run_every_days must be between 0 and 365"})
-		return
+	if req.RunEveryMinutes != nil {
+		if *req.RunEveryMinutes < 0 || *req.RunEveryMinutes > 525600 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "run_every_minutes must be between 0 and 525600"})
+			return
+		}
+		// Schedule granularity is the thing plans sell, so this is where a
+		// plan is enforced — and it answers with which plan would allow it
+		// rather than a bare refusal.
+		plan, err := plans.ForUser(c.Request.Context(), h.DB, ownerID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read plan"})
+			return
+		}
+		if reason := plan.CheckInterval(*req.RunEveryMinutes); reason != "" {
+			c.JSON(http.StatusPaymentRequired, gin.H{
+				"error": reason, "plan": plan.Code,
+				"min_interval_minutes": plan.MinIntervalMinutes,
+			})
+			return
+		}
 	}
 	if req.RetentionDays != nil && (*req.RetentionDays < 1 || *req.RetentionDays > MaxRetentionDays) {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -75,13 +93,13 @@ func (h *Handler) UpdateConnector(c *gin.Context) {
 	var notify bool
 	err = h.DB.QueryRow(c.Request.Context(), `
 		UPDATE connectors SET
-			run_every_days   = COALESCE($1, run_every_days),
-			retention_days   = COALESCE($2, retention_days),
-			notify_on_finish = COALESCE($3, notify_on_finish),
-			updated_at       = now()
+			run_every_minutes = COALESCE($1, run_every_minutes),
+			retention_days    = COALESCE($2, retention_days),
+			notify_on_finish  = COALESCE($3, notify_on_finish),
+			updated_at        = now()
 		WHERE id = $4::uuid AND owner_id = $5::uuid
-		RETURNING run_every_days, retention_days, notify_on_finish`,
-		req.RunEveryDays, req.RetentionDays, req.NotifyOnFinish,
+		RETURNING run_every_minutes, retention_days, notify_on_finish`,
+		req.RunEveryMinutes, req.RetentionDays, req.NotifyOnFinish,
 		connectorID.String(), ownerID.String(),
 	).Scan(&runEvery, &retention, &notify)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -94,7 +112,7 @@ func (h *Handler) UpdateConnector(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"id": connectorID.String(), "run_every_days": runEvery,
+		"id": connectorID.String(), "run_every_minutes": runEvery,
 		"retention_days": retention, "notify_on_finish": notify,
 	})
 }
@@ -488,7 +506,7 @@ func (h *Handler) GetConnector(c *gin.Context) {
 	err = h.DB.QueryRow(c.Request.Context(), `
 		SELECT name, domain, status, raw_skill_md, risk_tier,
 		       scope_status, scope_result, scope_error,
-		       run_every_days, retention_days, notify_on_finish
+		       run_every_minutes, retention_days, notify_on_finish
 		FROM connectors WHERE id = $1::uuid AND owner_id = $2::uuid`,
 		connectorID.String(), ownerID.String(),
 	).Scan(&name, &domain, &status, &skillMD, &riskTier,
@@ -507,7 +525,7 @@ func (h *Handler) GetConnector(c *gin.Context) {
 		"id": connectorID.String(), "name": name, "domain": domain,
 		"status": status, "skill_md": skillMD, "risk_tier": riskTier,
 		"scope_status": scopeStatus, "scope_error": scopeError,
-		"run_every_days": runEvery, "retention_days": retention,
+		"run_every_minutes": runEvery, "retention_days": retention,
 		"notify_on_finish": notify,
 	}
 	if len(scopeResult) > 0 {
@@ -517,4 +535,61 @@ func (h *Handler) GetConnector(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// --- plans ----------------------------------------------------------------
+
+// ListPlans is the pricing page: what each tier costs and what it unlocks.
+func (h *Handler) ListPlans(c *gin.Context) {
+	all, err := plans.All(c.Request.Context(), h.DB)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not list plans"})
+		return
+	}
+	c.JSON(http.StatusOK, all)
+}
+
+// Me returns the caller's plan, so the UI can show which schedule options
+// are available and which need an upgrade — rather than offering all of
+// them and rejecting on save.
+func (h *Handler) Me(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	plan, err := plans.ForUser(c.Request.Context(), h.DB, ownerID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read plan"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"plan": plan, "max_retention_days": MaxRetentionDays})
+}
+
+// ChangePlan moves the caller onto a plan.
+//
+// There is no payment provider wired up, so this grants the plan outright
+// — it is the entitlement half of billing, not the charging half. Whatever
+// takes payment later calls this after the money clears; it must not
+// become the thing a user can call to award themselves a tier.
+func (h *Handler) ChangePlan(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	var req struct {
+		Code string `json:"code" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "code is required"})
+		return
+	}
+
+	plan, err := plans.Assign(c.Request.Context(), h.DB, ownerID, req.Code)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"plan": plan})
 }

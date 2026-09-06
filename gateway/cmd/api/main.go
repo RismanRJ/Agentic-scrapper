@@ -94,6 +94,11 @@ func main() {
 		authorized.GET("/boards/:id/arrange", h.ArrangeBoard)
 		authorized.POST("/jobs", h.CreateJob)
 		authorized.GET("/jobs/:id", h.GetJob)
+		authorized.GET("/me", h.Me)
+		authorized.GET("/plans", h.ListPlans)
+		// No payment provider is wired: this grants the plan outright, and
+		// is the seam a real checkout would call once money has cleared.
+		authorized.POST("/plans/change", h.ChangePlan)
 		authorized.GET("/notifications", h.ListNotifications)
 		authorized.POST("/notifications/read", h.MarkNotificationsRead)
 	}

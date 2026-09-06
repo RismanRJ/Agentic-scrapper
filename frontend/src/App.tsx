@@ -6,8 +6,9 @@ import { Boards } from "./Boards";
 import { ConnectorEditor } from "./ConnectorEditor";
 import { ConnectorSettings } from "./ConnectorSettings";
 import { Notifications } from "./Notifications";
+import { Plans, humanInterval } from "./Plans";
 
-type Tab = "build" | "library" | "mine" | "boards";
+type Tab = "build" | "library" | "mine" | "boards" | "plans";
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
@@ -40,6 +41,7 @@ export default function App() {
               Mine{connectors.length ? ` (${connectors.length})` : ""}
             </button>
             <button aria-selected={tab === "boards"} onClick={() => setTab("boards")}>Boards</button>
+            <button aria-selected={tab === "plans"} onClick={() => setTab("plans")}>Plans</button>
           </nav>
           <Notifications />
           <button className="ghost" onClick={() => { setToken(null); setAuthed(false); }}>
@@ -62,6 +64,7 @@ export default function App() {
             <MyConnectors rows={connectors} onChange={refresh} onEdit={setEditing} />
           )}
           {tab === "boards" && <Boards />}
+          {tab === "plans" && <Plans onChanged={refresh} />}
         </>
       )}
     </div>
@@ -155,9 +158,7 @@ function MyConnectors({
                 <td className="mono">{c.domain}</td>
                 <td><StatusPill status={c.status} /></td>
                 <td><RiskPill tier={c.risk_tier} /></td>
-                <td className="sub">
-                  {c.run_every_days > 0 ? `every ${c.run_every_days}d` : "manual"}
-                </td>
+                <td className="sub">{humanInterval(c.run_every_minutes)}</td>
                 <td className="sub">{c.retention_days}d</td>
                 <td style={{ textAlign: "right" }}>
                   <div className="row" style={{ justifyContent: "flex-end" }}>

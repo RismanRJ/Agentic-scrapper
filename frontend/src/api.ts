@@ -64,7 +64,7 @@ export type Connector = {
   domain: string;
   status: string;
   risk_tier: string | null;
-  run_every_days: number;
+  run_every_minutes: number;
   retention_days: number;
   notify_on_finish: boolean;
   last_run_at: string | null;
@@ -104,6 +104,20 @@ export type ConnectorImpact = {
   items_on_boards: number;
 };
 
+export type Plan = {
+  code: string;
+  name: string;
+  price_cents: number;
+  currency: string;
+  min_interval_minutes: number;
+  max_concurrent_jobs: number;
+  jobs_per_hour: number;
+  storage_bytes_cap: number;
+  sort_order: number;
+};
+
+export type Me = { plan: Plan; max_retention_days: number };
+
 export type AppNotification = {
   id: string;
   kind: string;
@@ -142,7 +156,7 @@ export const api = {
   getConnector: (id: string) => request<ConnectorDetail>(`/connectors/${id}`),
   updateConnector: (
     id: string,
-    settings: Partial<Pick<Connector, "run_every_days" | "retention_days" | "notify_on_finish">>
+    settings: Partial<Pick<Connector, "run_every_minutes" | "retention_days" | "notify_on_finish">>
   ) => request<Connector>(`/connectors/${id}`, { method: "PATCH", body: JSON.stringify(settings) }),
   forkConnector: (id: string) =>
     request<{ id: string; name: string }>(`/connectors/${id}/fork`, { method: "POST" }),
@@ -159,6 +173,10 @@ export const api = {
   connectorImpact: (id: string) => request<ConnectorImpact>(`/connectors/${id}/impact`),
   deleteConnector: (id: string) =>
     request<{ deleted: string }>(`/connectors/${id}`, { method: "DELETE" }),
+  me: () => request<Me>("/me"),
+  plans: () => request<Plan[]>("/plans"),
+  changePlan: (code: string) =>
+    request<{ plan: Plan }>("/plans/change", { method: "POST", body: JSON.stringify({ code }) }),
   notifications: () => request<AppNotification[]>("/notifications"),
   markNotificationsRead: () =>
     request<{ ok: boolean }>("/notifications/read", { method: "POST" }),

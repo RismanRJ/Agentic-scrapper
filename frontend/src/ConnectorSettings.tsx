@@ -4,12 +4,19 @@
 // connector reaches or extracts, so nothing here goes back to review — it
 // saves and takes effect. The editor is for the config a reviewer signed
 // off on, and that needs approval to change.
-import { useState } from "react";
-import { api, ApiError, type Connector } from "./api";
+import { useEffect, useState } from "react";
+import { api, ApiError, type Connector, type Me } from "./api";
+import { humanInterval } from "./Plans";
 
 // Mirrors the CHECK constraint in the schema. Stated here too so the UI can
 // explain the ceiling instead of surfacing a database error.
 const MAX_RETENTION_DAYS = 7;
+
+// The cadences offered, tightest first. Which are selectable depends on the
+// account's plan — the rest are shown disabled rather than hidden, because
+// "you can't do this" and "this doesn't exist" are different messages and
+// only one of them sells a plan.
+const INTERVALS = [15, 60, 180, 360, 720, 1440, 2880, 10080];
 
 export function ConnectorSettings({
   connector,
@@ -20,18 +27,25 @@ export function ConnectorSettings({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [runEvery, setRunEvery] = useState(connector.run_every_days);
+  const [runEvery, setRunEvery] = useState(connector.run_every_minutes);
+  const [me, setMe] = useState<Me | null>(null);
   const [retention, setRetention] = useState(connector.retention_days);
   const [notify, setNotify] = useState(connector.notify_on_finish);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.me().then(setMe).catch(() => undefined);
+  }, []);
+
+  const floor = me?.plan.min_interval_minutes ?? 1440;
 
   async function save() {
     setBusy(true);
     setError(null);
     try {
       await api.updateConnector(connector.id, {
-        run_every_days: runEvery,
+        run_every_minutes: runEvery,
         retention_days: retention,
         notify_on_finish: notify,
       });
@@ -54,19 +68,24 @@ export function ConnectorSettings({
 
         <div className="field">
           <label className="k">Run automatically</label>
-          <div className="row">
-            <input
-              type="number"
-              min={0}
-              max={365}
-              value={runEvery}
-              onChange={(e) => setRunEvery(Number(e.target.value))}
-              style={{ width: 90 }}
-            />
-            <span className="sub">
-              {runEvery === 0 ? "days — 0 means manual only" : `days between runs`}
-            </span>
-          </div>
+          <select value={runEvery} onChange={(e) => setRunEvery(Number(e.target.value))}>
+            <option value={0}>Manually only</option>
+            {INTERVALS.map((m) => {
+              const locked = m < floor;
+              return (
+                <option key={m} value={m} disabled={locked}>
+                  {humanInterval(m)}
+                  {locked ? "  — needs a higher plan" : ""}
+                </option>
+              );
+            })}
+          </select>
+          {me && (
+            <div className="sub">
+              Your {me.plan.name} plan runs a connector as often as{" "}
+              {humanInterval(me.plan.min_interval_minutes)}.
+            </div>
+          )}
           {connector.status !== "approved" && runEvery > 0 && (
             <div className="sub">
               Scheduled runs start once this connector is approved.
