@@ -172,6 +172,10 @@ details.raw pre {
 .canvas-wrap {
   border: 1px solid var(--line); border-radius: var(--radius);
   overflow: auto; background: #0e121b; line-height: 0;
+  /* The canvas grows to fit the board, which is several screens tall for a
+     real scrape. Bounding the wrapper keeps the toolbar and inspector in
+     view and puts the scrolling here instead of on the whole page. */
+  max-height: calc(100vh - 150px);
 }
 .inspector { width: 268px; position: sticky; top: 16px; }
 .inspector-img {

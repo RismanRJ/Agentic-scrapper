@@ -4,6 +4,10 @@ import { jsPDF } from "jspdf";
 import { boards, type BoardDetail, type Item, type LayoutItem } from "./api";
 
 const TILE = 190;
+// The canvas starts at the old fixed size and grows to fit its content.
+const MIN_CANVAS_W = 1060;
+const MIN_CANVAS_H = 720;
+const CANVAS_PAD = 60;
 const GAP = 18;
 const PER_ROW = 5;
 const AUTOSAVE_MS = 1200;
@@ -68,7 +72,10 @@ export function Moodboard({ board, onBack }: { board: BoardDetail; onBack: () =>
     c.on("selection:created", sync);
     c.on("selection:updated", sync);
     c.on("selection:cleared", () => setSelected(null));
-    c.on("object:modified", scheduleSave);
+    c.on("object:modified", () => {
+      fitToContent(c);
+      scheduleSave();
+    });
 
     board.items.forEach((item) => void addToCanvas(c, item, item.x, item.y, item));
     board.items.forEach((i) => itemsById.current.set(i.id, i));
@@ -103,6 +110,7 @@ export function Moodboard({ board, onBack }: { board: BoardDetail; onBack: () =>
     if (!c) return;
     c.getActiveObjects().forEach((o) => c.remove(o));
     c.discardActiveObject();
+    fitToContent(c);
     c.requestRenderAll();
     setSelected(null);
     scheduleSave();
@@ -128,6 +136,7 @@ export function Moodboard({ board, onBack }: { board: BoardDetail; onBack: () =>
         });
         o.setCoords();
       });
+      fitToContent(c);
       c.requestRenderAll();
       scheduleSave();
       setStatus("arranged by similarity");
@@ -174,7 +183,7 @@ export function Moodboard({ board, onBack }: { board: BoardDetail; onBack: () =>
 
       <div className="board-layout">
         <div className="canvas-wrap">
-          <canvas ref={canvasEl} width={1060} height={720} />
+          <canvas ref={canvasEl} width={MIN_CANVAS_W} height={MIN_CANVAS_H} />
         </div>
 
         {selected && (
@@ -261,8 +270,29 @@ async function addToCanvas(c: fabric.Canvas, item: Item, x: number, y: number, m
   if (item.scale && item.scale !== 1) obj.set({ scaleX: item.scale, scaleY: item.scale });
   if (item.rotation) obj.set({ angle: item.rotation });
   c.add(obj);
+  fitToContent(c);
   c.requestRenderAll();
   return obj;
+}
+
+// A fabric canvas is exactly as big as its element, and anything placed
+// past that edge is not clipped — it simply isn't there. A board of fifty
+// records is several screens tall, so most of it was unreachable and the
+// wrapper's overflow had nothing to scroll. Grow the element to hold what
+// it contains, and scrolling follows for free.
+export function fitToContent(c: fabric.Canvas) {
+  let width = MIN_CANVAS_W;
+  let height = MIN_CANVAS_H;
+
+  for (const obj of c.getObjects()) {
+    const r = obj.getBoundingRect();
+    width = Math.max(width, r.left + r.width + CANVAS_PAD);
+    height = Math.max(height, r.top + r.height + CANVAS_PAD);
+  }
+
+  if (Math.ceil(width) !== c.getWidth() || Math.ceil(height) !== c.getHeight()) {
+    c.setDimensions({ width: Math.ceil(width), height: Math.ceil(height) });
+  }
 }
 
 function textCard(item: Item, x: number, y: number): Tagged {
