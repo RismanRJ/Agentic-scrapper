@@ -75,6 +75,7 @@ func main() {
 		syncAllowlist(ctx, pool, allowlistPath, proxyContainer)
 		schedule.Due(ctx, pool, rdb)
 		schedule.Retain(ctx, pool, store)
+		schedule.RetainBoards(ctx, pool)
 		<-ticker.C
 	}
 }

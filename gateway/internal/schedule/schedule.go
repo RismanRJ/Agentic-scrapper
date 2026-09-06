@@ -151,3 +151,29 @@ func Retain(ctx context.Context, db *pgxpool.Pool, store *storage.Store) {
 	}
 	log.Printf("retention: removed %d expired item(s)", tag.RowsAffected())
 }
+
+// RetainBoards deletes moodboards past their owner's retention window.
+//
+// Keyed off updated_at rather than created_at: a board someone is still
+// arranging is in use, and deleting it because it was made a week ago
+// would be the wrong reading of retention. Saving a layout touches
+// updated_at, so an active board keeps renewing itself and an abandoned
+// one ages out.
+//
+// The window comes from the owner's plan, not from a connector — a board
+// mixes items from several connectors, and the account is the thing the
+// promise was made to.
+func RetainBoards(ctx context.Context, db *pgxpool.Pool) {
+	tag, err := db.Exec(ctx, `
+		DELETE FROM boards b
+		USING users u JOIN plans p ON p.code = u.plan_code
+		WHERE u.id = b.owner_id
+		  AND b.updated_at < now() - (p.max_retention_days || ' days')::interval`)
+	if err != nil {
+		log.Printf("retention: could not delete expired boards: %v", err)
+		return
+	}
+	if tag.RowsAffected() > 0 {
+		log.Printf("retention: removed %d expired board(s)", tag.RowsAffected())
+	}
+}

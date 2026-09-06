@@ -30,11 +30,6 @@ import (
 	"github.com/rismanj/agentic-scrapper/gateway/internal/skillmd"
 )
 
-// The ceiling on how long scraped third-party content is held. Also a CHECK
-// constraint in the schema: this is a promise, not a preference, so it is
-// enforced where it cannot be bypassed as well as where it can be explained.
-const MaxRetentionDays = 7
-
 type connectorSettings struct {
 	// Pointers so "not mentioned" and "set to zero" stay distinguishable —
 	// run_every_minutes = 0 means manual, and is a value someone chooses.
@@ -61,34 +56,40 @@ func (h *Handler) UpdateConnector(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid settings payload"})
 		return
 	}
-	if req.RunEveryMinutes != nil {
-		if *req.RunEveryMinutes < 0 || *req.RunEveryMinutes > 525600 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "run_every_minutes must be between 0 and 525600"})
-			return
-		}
-		// Schedule granularity is the thing plans sell, so this is where a
-		// plan is enforced — and it answers with which plan would allow it
-		// rather than a bare refusal.
+	if req.RunEveryMinutes != nil && (*req.RunEveryMinutes < 0 || *req.RunEveryMinutes > 525600) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "run_every_minutes must be between 0 and 525600"})
+		return
+	}
+
+	// Cadence and retention are both things a plan sells, so both are
+	// checked against it here — and each answers with what would allow it
+	// rather than a bare refusal, since this is the moment someone decides
+	// whether to upgrade.
+	if req.RunEveryMinutes != nil || req.RetentionDays != nil {
 		plan, err := plans.ForUser(c.Request.Context(), h.DB, ownerID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read plan"})
 			return
 		}
-		if reason := plan.CheckInterval(*req.RunEveryMinutes); reason != "" {
-			c.JSON(http.StatusPaymentRequired, gin.H{
-				"error": reason, "plan": plan.Code,
-				"min_interval_minutes": plan.MinIntervalMinutes,
-			})
-			return
+		if req.RunEveryMinutes != nil {
+			if reason := plan.CheckInterval(*req.RunEveryMinutes); reason != "" {
+				c.JSON(http.StatusPaymentRequired, gin.H{
+					"error": reason, "plan": plan.Code,
+					"min_interval_minutes": plan.MinIntervalMinutes,
+				})
+				return
+			}
+		}
+		if req.RetentionDays != nil {
+			if reason := plan.CheckRetention(*req.RetentionDays); reason != "" {
+				c.JSON(http.StatusPaymentRequired, gin.H{
+					"error": reason, "plan": plan.Code,
+					"max_retention_days": plan.MaxRetentionDays,
+				})
+				return
+			}
 		}
 	}
-	if req.RetentionDays != nil && (*req.RetentionDays < 1 || *req.RetentionDays > MaxRetentionDays) {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "retention_days must be between 1 and 7",
-		})
-		return
-	}
-
 	var runEvery, retention int
 	var notify bool
 	err = h.DB.QueryRow(c.Request.Context(), `
@@ -348,7 +349,8 @@ func (h *Handler) RenameBoard(c *gin.Context) {
 
 	var name string
 	err = h.DB.QueryRow(c.Request.Context(),
-		`UPDATE boards SET name = $1 WHERE id = $2::uuid AND owner_id = $3::uuid RETURNING name`,
+		`UPDATE boards SET name = $1, updated_at = now()
+		 WHERE id = $2::uuid AND owner_id = $3::uuid RETURNING name`,
 		req.Name, boardID.String(), ownerID.String()).Scan(&name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "board not found"})
@@ -563,7 +565,7 @@ func (h *Handler) Me(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read plan"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"plan": plan, "max_retention_days": MaxRetentionDays})
+	c.JSON(http.StatusOK, gin.H{"plan": plan})
 }
 
 // ChangePlan moves the caller onto a plan.

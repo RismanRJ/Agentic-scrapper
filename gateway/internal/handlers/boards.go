@@ -284,6 +284,14 @@ func (h *Handler) SaveLayout(c *gin.Context) {
 		saved += int(tag.RowsAffected())
 	}
 
+	// Retention expires boards by updated_at, so this is what keeps a board
+	// someone is actively arranging from ageing out from under them.
+	if _, err := tx.Exec(c.Request.Context(),
+		`UPDATE boards SET updated_at = now() WHERE id = $1::uuid`, boardID.String()); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not save layout"})
+		return
+	}
+
 	if err := tx.Commit(c.Request.Context()); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not save layout"})
 		return

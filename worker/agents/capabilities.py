@@ -76,8 +76,12 @@ CAPABILITIES: dict[str, dict] = {
         "type": "int",
         "label": "Keep scraped data for",
         "min": 1,
-        "max": 7,
-        "help": "Days. Seven is the hard maximum and cannot be raised.",
+        "max": 365,
+        "unit": "days",
+        "help": (
+            "Days before items, their stored images and idle moodboards are "
+            "deleted. The maximum is set by the account's plan."
+        ),
     },
     "notify_on_finish": {
         "type": "bool",
@@ -101,7 +105,7 @@ LIMITS = [
 
 
 def scope(request: str, current: dict, min_interval_minutes: int = 1440,
-          plan_name: str = "current") -> dict:
+          max_retention_days: int = 3, plan_name: str = "current") -> dict:
     """Map a change request onto the catalogue.
 
     Returns {"changes": [...], "unsupported": [...], "summary": str} where
@@ -159,6 +163,9 @@ def scope(request: str, current: dict, min_interval_minutes: int = 1440,
             f"On the {plan_name} plan a connector cannot run more often than "
             f"every {min_interval_minutes} minutes. A tighter schedule is not "
             f"a setting — it needs a higher plan, so say so.",
+            f"On the {plan_name} plan scraped data is kept for at most "
+            f"{max_retention_days} days. Longer retention needs a higher "
+            f"plan, so say so rather than proposing it.",
         ]
     )
 
@@ -184,12 +191,13 @@ def scope(request: str, current: dict, min_interval_minutes: int = 1440,
     return validate(
         llm.complete_json(system, user, schema),
         min_interval_minutes=min_interval_minutes,
+        max_retention_days=max_retention_days,
         plan_name=plan_name,
     )
 
 
 def validate(proposal: dict, min_interval_minutes: int = 1440,
-             plan_name: str = "current") -> dict:
+             max_retention_days: int = 3, plan_name: str = "current") -> dict:
     """Keep only changes naming a real capability, with a usable value.
 
     The plan floor is enforced here as well as in the prompt: a model that
@@ -216,6 +224,17 @@ def validate(proposal: dict, min_interval_minutes: int = 1440,
         value, problem = _coerce(spec, change.get("value"))
         if problem:
             dropped.append({"field": field, "request": str(field), "reason": problem})
+            continue
+
+        if field == "retention_days" and value > max_retention_days:
+            dropped.append({
+                "field": field,
+                "request": f"keep data for {value} days",
+                "reason": (
+                    f"the {plan_name} plan keeps scraped data for up to "
+                    f"{max_retention_days} days — this needs a higher plan"
+                ),
+            })
             continue
 
         if field == "run_every_minutes" and 0 < value < min_interval_minutes:

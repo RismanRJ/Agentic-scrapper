@@ -8,10 +8,6 @@ import { useEffect, useState } from "react";
 import { api, ApiError, type Connector, type Me } from "./api";
 import { humanInterval } from "./Plans";
 
-// Mirrors the CHECK constraint in the schema. Stated here too so the UI can
-// explain the ceiling instead of surfacing a database error.
-const MAX_RETENTION_DAYS = 7;
-
 // The cadences offered, tightest first. Which are selectable depends on the
 // account's plan — the rest are shown disabled rather than hidden, because
 // "you can't do this" and "this doesn't exist" are different messages and
@@ -39,6 +35,9 @@ export function ConnectorSettings({
   }, []);
 
   const floor = me?.plan.min_interval_minutes ?? 1440;
+  // Until the plan loads, assume the tightest one rather than offering
+  // something the save would then refuse.
+  const retentionCap = me?.plan.max_retention_days ?? 3;
 
   async function save() {
     setBusy(true);
@@ -104,19 +103,26 @@ export function ConnectorSettings({
             <input
               type="number"
               min={1}
-              max={MAX_RETENTION_DAYS}
+              max={retentionCap}
               value={retention}
               onChange={(e) =>
-                setRetention(Math.min(MAX_RETENTION_DAYS, Math.max(1, Number(e.target.value))))
+                setRetention(Math.min(retentionCap, Math.max(1, Number(e.target.value))))
               }
               style={{ width: 90 }}
             />
             <span className="sub">days</span>
           </div>
           <div className="sub">
-            Items and their stored images are deleted this long after they're
-            scraped. Seven days is the maximum and can't be raised.
+            Items, their stored images and moodboards you stop touching are
+            deleted this long afterwards.
           </div>
+          {me && (
+            <div className="sub">
+              Your {me.plan.name} plan keeps data for up to {retentionCap} day
+              {retentionCap === 1 ? "" : "s"}
+              {retentionCap < 7 ? " — a higher plan keeps it longer." : "."}
+            </div>
+          )}
         </div>
 
         <div className="field">

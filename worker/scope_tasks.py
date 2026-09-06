@@ -23,7 +23,7 @@ def scope_connector(connector_id: str) -> None:
             """
             SELECT c.scope_request, c.raw_skill_md, c.run_every_minutes,
                    c.retention_days, c.notify_on_finish,
-                   p.min_interval_minutes, p.name
+                   p.min_interval_minutes, p.max_retention_days, p.name
             FROM connectors c
             JOIN users u ON u.id = c.owner_id
             JOIN plans p ON p.code = u.plan_code
@@ -34,7 +34,8 @@ def scope_connector(connector_id: str) -> None:
         row = cur.fetchone()
     if row is None:
         return
-    request, raw_skill_md, run_every, retention, notify, min_interval, plan_name = row
+    (request, raw_skill_md, run_every, retention, notify,
+     min_interval, max_retention, plan_name) = row
     if not request:
         return
 
@@ -43,6 +44,7 @@ def scope_connector(connector_id: str) -> None:
             request,
             _current_settings(raw_skill_md, run_every, retention, notify),
             min_interval_minutes=min_interval,
+            max_retention_days=max_retention,
             plan_name=plan_name,
         )
         with get_conn() as conn, conn.cursor() as cur:

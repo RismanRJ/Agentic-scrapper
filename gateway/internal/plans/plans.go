@@ -27,11 +27,13 @@ type Plan struct {
 	MaxConcurrentJobs  int    `json:"max_concurrent_jobs"`
 	JobsPerHour        int    `json:"jobs_per_hour"`
 	StorageBytesCap    int64  `json:"storage_bytes_cap"`
+	MaxRetentionDays   int    `json:"max_retention_days"`
 	SortOrder          int    `json:"sort_order"`
 }
 
 const selectPlan = `SELECT code, name, price_cents, currency, min_interval_minutes,
-	max_concurrent_jobs, jobs_per_hour, storage_bytes_cap, sort_order FROM plans`
+	max_concurrent_jobs, jobs_per_hour, storage_bytes_cap, max_retention_days,
+	sort_order FROM plans`
 
 // All returns the catalogue, cheapest first — the pricing page.
 func All(ctx context.Context, db *pgxpool.Pool) ([]Plan, error) {
@@ -46,7 +48,7 @@ func All(ctx context.Context, db *pgxpool.Pool) ([]Plan, error) {
 		var p Plan
 		if err := rows.Scan(&p.Code, &p.Name, &p.PriceCents, &p.Currency,
 			&p.MinIntervalMinutes, &p.MaxConcurrentJobs, &p.JobsPerHour,
-			&p.StorageBytesCap, &p.SortOrder); err != nil {
+			&p.StorageBytesCap, &p.MaxRetentionDays, &p.SortOrder); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -61,7 +63,8 @@ func ForUser(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID) (Plan, err
 		selectPlan+` WHERE code = (SELECT plan_code FROM users WHERE id = $1::uuid)`,
 		userID.String(),
 	).Scan(&p.Code, &p.Name, &p.PriceCents, &p.Currency, &p.MinIntervalMinutes,
-		&p.MaxConcurrentJobs, &p.JobsPerHour, &p.StorageBytesCap, &p.SortOrder)
+		&p.MaxConcurrentJobs, &p.JobsPerHour, &p.StorageBytesCap,
+		&p.MaxRetentionDays, &p.SortOrder)
 	return p, err
 }
 
@@ -81,7 +84,8 @@ func Assign(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID, code string
 	var p Plan
 	if err := tx.QueryRow(ctx, selectPlan+` WHERE code = $1`, code).Scan(
 		&p.Code, &p.Name, &p.PriceCents, &p.Currency, &p.MinIntervalMinutes,
-		&p.MaxConcurrentJobs, &p.JobsPerHour, &p.StorageBytesCap, &p.SortOrder,
+		&p.MaxConcurrentJobs, &p.JobsPerHour, &p.StorageBytesCap,
+		&p.MaxRetentionDays, &p.SortOrder,
 	); err != nil {
 		return Plan{}, fmt.Errorf("unknown plan %q: %w", code, err)
 	}
@@ -118,6 +122,24 @@ func (p Plan) CheckInterval(minutes int) string {
 	return fmt.Sprintf(
 		"the %s plan runs a connector at most every %s; %s needs a higher plan",
 		p.Name, HumanInterval(p.MinIntervalMinutes), HumanInterval(minutes),
+	)
+}
+
+// CheckRetention reports whether a retention window fits the plan.
+//
+// Named the same way CheckInterval is: retention is now something a tier
+// sells, so "3 days is your maximum" without saying what buys more is a
+// dead end at exactly the moment someone would pay.
+func (p Plan) CheckRetention(days int) string {
+	if days >= 1 && days <= p.MaxRetentionDays {
+		return ""
+	}
+	if days < 1 {
+		return "retention must be at least 1 day"
+	}
+	return fmt.Sprintf(
+		"the %s plan keeps scraped data for up to %d day(s); %d needs a higher plan",
+		p.Name, p.MaxRetentionDays, days,
 	)
 }
 

@@ -60,3 +60,40 @@ func TestHumanIntervalReadsLikeThePricingPage(t *testing.T) {
 		}
 	}
 }
+
+// Retention is sold the same way cadence is, so it refuses the same way:
+// by naming the tier that would allow it.
+func TestCheckRetentionNamesThePlan(t *testing.T) {
+	free := Plan{Name: "Free", MaxRetentionDays: 3}
+
+	reason := free.CheckRetention(7)
+	if reason == "" {
+		t.Fatal("7 days must be refused on a 3-day plan")
+	}
+	if !strings.Contains(reason, "Free") || !strings.Contains(reason, "3") {
+		t.Errorf("reason %q should name the plan and its limit", reason)
+	}
+}
+
+func TestCheckRetentionAllowsTheExactLimit(t *testing.T) {
+	free := Plan{Name: "Free", MaxRetentionDays: 3}
+	if reason := free.CheckRetention(3); reason != "" {
+		t.Fatalf("3 days is the limit, not past it: %s", reason)
+	}
+}
+
+func TestCheckRetentionAllowsShorterThanTheLimit(t *testing.T) {
+	// Keeping data for less time is always fine — it is the direction that
+	// costs nothing and reduces exposure.
+	hourly := Plan{Name: "Hourly", MaxRetentionDays: 7}
+	if reason := hourly.CheckRetention(1); reason != "" {
+		t.Fatalf("shorter retention must always be allowed: %s", reason)
+	}
+}
+
+func TestCheckRetentionRejectsZero(t *testing.T) {
+	free := Plan{Name: "Free", MaxRetentionDays: 3}
+	if free.CheckRetention(0) == "" {
+		t.Fatal("zero-day retention would delete items as they are written")
+	}
+}

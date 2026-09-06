@@ -113,10 +113,11 @@ export type Plan = {
   max_concurrent_jobs: number;
   jobs_per_hour: number;
   storage_bytes_cap: number;
+  max_retention_days: number;
   sort_order: number;
 };
 
-export type Me = { plan: Plan; max_retention_days: number };
+export type Me = { plan: Plan };
 
 export type AppNotification = {
   id: string;

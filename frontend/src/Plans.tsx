@@ -36,8 +36,8 @@ export function Plans({ onChanged }: { onChanged: () => void }) {
     <div className="card">
       <h1>Plans</h1>
       <p className="sub">
-        How often your connectors can run themselves. Everything else works
-        the same on every plan.
+        How often your connectors can run themselves, and how long their
+        results and your moodboards are kept.
       </p>
 
       <div className="banner" style={{ marginBottom: 16 }}>
@@ -61,6 +61,10 @@ export function Plans({ onChanged }: { onChanged: () => void }) {
                 Runs as often as <strong>{humanInterval(p.min_interval_minutes)}</strong>
               </div>
               <ul className="plan-features">
+                <li>
+                  Keeps data &amp; boards {p.max_retention_days} day
+                  {p.max_retention_days === 1 ? "" : "s"}
+                </li>
                 <li>{p.max_concurrent_jobs} concurrent job{p.max_concurrent_jobs === 1 ? "" : "s"}</li>
                 <li>{p.jobs_per_hour} runs per hour</li>
                 <li>{formatBytes(p.storage_bytes_cap)} storage</li>

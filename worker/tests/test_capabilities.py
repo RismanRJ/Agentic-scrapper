@@ -30,14 +30,21 @@ def test_out_of_range_is_clamped_to_what_the_platform_honours():
     assert out["changes"][0]["value"] == cap.CAPABILITIES["max_pages"]["max"]
 
 
-def test_retention_cannot_be_raised_past_the_ceiling():
-    """Seven days is a promise, not a default."""
-    out = cap.validate({
-        "summary": "s",
-        "changes": [{"field": "retention_days", "value": 90, "reason": "keep history"}],
-        "unsupported": [],
-    })
-    assert out["changes"][0]["value"] == 7
+def test_retention_cannot_be_raised_past_the_plan():
+    """Retention is sold now, so an over-long window is refused with the
+    plan named rather than silently clamped — clamping would leave the user
+    believing they got what they asked for."""
+    out = cap.validate(
+        {
+            "summary": "s",
+            "changes": [{"field": "retention_days", "value": 90, "reason": "keep history"}],
+            "unsupported": [],
+        },
+        max_retention_days=7,
+        plan_name="Hourly",
+    )
+    assert out["changes"] == []
+    assert "Hourly" in out["unsupported"][0]["reason"]
 
 
 def test_a_bad_choice_value_is_reported_rather_than_silently_accepted():
@@ -168,3 +175,30 @@ def test_a_refusal_is_not_shown_twice():
     )
     assert len(out["unsupported"]) == 1
     assert "Free" in out["unsupported"][0]["reason"]
+
+
+def test_retention_beyond_the_plan_is_refused_with_the_reason():
+    out = cap.validate(
+        {
+            "summary": "s",
+            "changes": [{"field": "retention_days", "value": 7, "reason": "keep a week"}],
+            "unsupported": [],
+        },
+        max_retention_days=3,
+        plan_name="Free",
+    )
+    assert out["changes"] == []
+    assert "Free" in out["unsupported"][0]["reason"]
+
+
+def test_retention_within_the_plan_is_allowed():
+    out = cap.validate(
+        {
+            "summary": "s",
+            "changes": [{"field": "retention_days", "value": 3, "reason": "three days"}],
+            "unsupported": [],
+        },
+        max_retention_days=3,
+        plan_name="Free",
+    )
+    assert out["changes"][0]["value"] == 3
