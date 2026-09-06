@@ -106,8 +106,11 @@ curl -sS -X POST $BASE/admin/connectors/<id>/approve \
   -d '{"risk_tier":"green"}'
 ```
 
-Approval adds the domain to the egress allowlist on the orchestrator's next
-tick (≤30s). Until then the connector is approved but can't reach anything.
+Approval opens egress immediately — the response carries `"egress": "open"`.
+That covers the connector's domain plus any `extra_domains` it declares (the
+image CDN, the API a client-rendered listing fetches from), which is why a
+real storefront comes back with pictures and not just names and prices. The
+orchestrator's 30s tick stays as the backstop that also expires old grants.
 
 There is no admin **UI** yet — the API is what enforces the boundary.
 
