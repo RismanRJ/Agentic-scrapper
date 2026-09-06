@@ -15,6 +15,7 @@ before the user ever sees it.
 from __future__ import annotations
 
 import re
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -319,7 +320,45 @@ def _safe_name(name) -> str:
     return slug or "generated_connector"
 
 
-def render_skill_md(proposal: dict, url: str, rate_limit: str = "1 req / 2s") -> str:
+def asset_domains(html: str, proposal: dict, url: str) -> list[str]:
+    """Hosts the records' images actually come from.
+
+    A storefront serves pages from one domain and pictures from a CDN, so a
+    connector allowed only its base_url scrapes to records with no images —
+    which is most of the value gone. These are derived from the img srcs
+    inside the matched items rather than guessed, kept as data for the admin
+    to see at approval rather than granted here.
+    """
+    image_selector = (proposal.get("fields") or {}).get("image")
+    item_selector = proposal.get("item")
+    if not image_selector or not item_selector:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    page_host = urlparse(url).hostname or ""
+    hosts: dict[str, int] = {}
+    try:
+        cards = soup.select(item_selector)
+    except Exception:
+        return []
+
+    for card in cards:
+        img = card.select_one(image_selector)
+        if not img:
+            continue
+        src = img.get("src") or img.get("data-src") or ""
+        host = urlparse(urljoin(url, src)).hostname
+        if host and host != page_host:
+            hosts[host] = hosts.get(host, 0) + 1
+
+    # Most-used first, capped: one CDN is the norm, and a long tail is
+    # usually tracking pixels rather than content.
+    return [h for h, _ in sorted(hosts.items(), key=lambda kv: -kv[1])][:3]
+
+
+def render_skill_md(
+    proposal: dict, url: str, rate_limit: str = "1 req / 2s", extra_domains: list[str] | None = None
+) -> str:
     """Render the proposal as the skill.md the rest of the system speaks.
 
     Generated behind the scenes — the user confirms extracted records, not
@@ -330,6 +369,9 @@ def render_skill_md(proposal: dict, url: str, rate_limit: str = "1 req / 2s") ->
     selectors = {"item": proposal["item"], **proposal["fields"]}
     selector_lines = "\n".join(f'  {k}: "{v}"' for k, v in selectors.items())
     output_lines = "\n".join(f"  - {k}" for k in proposal["fields"])
+    domain_lines = ""
+    if extra_domains:
+        domain_lines = "extra_domains:\n" + "".join(f"  - {d}\n" for d in extra_domains)
 
     return (
         "---\n"
@@ -344,6 +386,7 @@ def render_skill_md(proposal: dict, url: str, rate_limit: str = "1 req / 2s") ->
         f"{selector_lines}\n"
         "output_schema:\n"
         f"{output_lines}\n"
+        f"{domain_lines}"
         "allowed_actions: [read, extract]\n"
         "---\n\n"
         "## Fallback instructions\n"

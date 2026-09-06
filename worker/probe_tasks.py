@@ -74,7 +74,13 @@ def _probe(url: str, description: str) -> tuple[str, list[dict]]:
     if not validated:
         raise ValueError("could not derive working selectors: " + "; ".join(warnings))
 
-    skill_md = connector_gen.render_skill_md(validated, url)
+    # A record's picture usually lives on a CDN, not on the page's own
+    # domain, so without this the connector scrapes names and prices and no
+    # images at all. Derived from the page, declared in the skill.md, and
+    # still subject to admin approval before it opens any egress.
+    skill_md = connector_gen.render_skill_md(
+        validated, url, extra_domains=connector_gen.asset_domains(html, validated, url)
+    )
 
     # Extract with the generated connector so the preview is real records
     # produced by the actual pipeline, not the model's description of them.

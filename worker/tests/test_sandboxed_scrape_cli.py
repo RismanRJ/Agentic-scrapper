@@ -130,3 +130,33 @@ def test_download_succeeds_for_content_under_the_cap(monkeypatch):
     assert image_b64 is not None
     assert content_type == "image/png"
     assert size == len(b"small content")
+
+
+def test_network_capture_failure_does_not_lose_the_scrape(monkeypatch, capsys):
+    """§7 capture is enrichment. It only runs on obscura, so on a site
+    obscura cannot render it raises — and it raises *after* the records are
+    already in hand. Losing them to it costs a whole job for a nice-to-have.
+    """
+    import sandboxed_scrape_cli as cli
+    from scrapers.ladder import ScrapedItem, ScrapeResult
+
+    monkeypatch.setenv("JOB_SPEC_JSON", json.dumps({
+        "tier": 1,
+        "raw_skill_md": SKILL_MD,
+    }))
+    monkeypatch.setattr(cli, "run_ladder", lambda *a, **k: ScrapeResult(
+        items=[ScrapedItem(fields={"title": "Widget"}, image_url=None, source_url="https://example.com/1")],
+        tier_reached=2,
+        diagnostics=[],
+    ))
+
+    def exploding_capture(*a, **k):
+        raise RuntimeError("obscura fetch failed for https://example.com/")
+
+    monkeypatch.setattr(cli.tier2_obscura, "capture_network_json", exploding_capture)
+
+    assert cli.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["items"]) == 1, "the scraped record was thrown away"
+    assert out["network_json"] == []
+    assert any("network JSON capture skipped" in d for d in out["diagnostics"])

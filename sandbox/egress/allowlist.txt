@@ -3,6 +3,8 @@
 # overwritten. Dotted form only, parent domains collapse their children
 # (squid rejects redundant entries).
 .books.toscrape.com
+.cdn.shopify.com
 .fixture-site
 .quotes.toscrape.com
 .www.iana.org
+.www.snitch.com

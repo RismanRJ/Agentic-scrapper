@@ -110,6 +110,15 @@ func ApprovedDomains(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
 	rows, err := db.Query(ctx, `
 		SELECT DISTINCT domain FROM connectors WHERE status = 'approved'
 		UNION
+		-- A record's images and its listing API usually live on hosts the
+		-- page itself doesn't. Approving a connector has to open those too,
+		-- or it scrapes to records with no pictures. They are part of the
+		-- config the admin approved, not something the runtime invented.
+		SELECT DISTINCT jsonb_array_elements_text(parsed_config -> 'extra_domains')
+		FROM connectors
+		WHERE status = 'approved'
+		  AND jsonb_typeof(parsed_config -> 'extra_domains') = 'array'
+		UNION
 		SELECT DISTINCT domain FROM connector_probes WHERE created_at > now() - $1::interval`,
 		fmt.Sprintf("%d seconds", int(ProbeGrantTTL.Seconds())),
 	)

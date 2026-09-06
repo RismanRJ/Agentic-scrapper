@@ -11,6 +11,7 @@ reach approval.
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from enum import Enum
 from urllib.parse import urlparse
@@ -55,6 +56,24 @@ class ConnectorConfig(BaseModel):
     selectors: dict[str, str] = Field(min_length=1)
     output_schema: list[str] = Field(min_length=1)
     allowed_actions: list[Action] = Field(min_length=1)
+    # Hosts besides base_url's that a record needs — an image CDN, or the
+    # API a client-rendered listing fetches from. Without these a real site
+    # scrapes to records with no pictures, because its assets never live on
+    # the domain its pages do. Each one still passes the same host checks as
+    # base_url, and an admin sees the list at approval (§6b).
+    extra_domains: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("extra_domains")
+    @classmethod
+    def _extra_domains_are_plain_safe_hosts(cls, v: list[str]) -> list[str]:
+        for host in v:
+            # A hostname, not a URL and not a wildcard: this list becomes
+            # squid dstdomain entries, where a stray scheme or path silently
+            # matches nothing and "*" would match far too much.
+            if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", host):
+                raise ValueError(f"extra_domains entries must be bare hostnames, got {host!r}")
+            _reject_if_disallowed_host(host)
+        return v
 
     @field_validator("base_url")
     @classmethod

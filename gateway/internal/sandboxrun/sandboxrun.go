@@ -61,7 +61,13 @@ func Run(ctx context.Context, cfg Config, jobID, jobSpecJSON string) (*Result, e
 		"--cpus", cfg.CPULimit,
 		"--pids-limit", strconv.Itoa(cfg.PidsLimit),
 		"--read-only",
-		"--tmpfs", "/tmp:size=64m,noexec",
+		// Chromium (tier 2's fallback) is launched with
+		// --disable-dev-shm-usage, which redirects its shared memory from
+		// /dev/shm to /tmp. At 64m the renderer dies mid-page and reports
+		// "Page crashed", which reads like a broken site rather than a cap
+		// we set. Sized for a browser now that a browser runs here; noexec
+		// stays, since nothing should ever be executed out of scratch.
+		"--tmpfs", "/tmp:size=512m,noexec",
 		"--security-opt", "seccomp=" + cfg.HostSeccompPath,
 		"--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges",

@@ -105,11 +105,19 @@ def main() -> int:
 
         # §7: only meaningful once a browser engine actually ran — tier 1
         # never sees XHR traffic, so there's nothing to capture there.
+        # Best-effort enrichment, and explicitly not worth the records: the
+        # items are already extracted by this point, and this capture only
+        # runs on obscura (chromium has no equivalent path yet), so on a site
+        # obscura can't render it raises and would take a finished scrape
+        # down with it. Degrade to no network JSON instead.
         network_json = []
         if result.tier_reached >= 2:
-            network_json = tier2_obscura.capture_network_json(
-                config.base_url, proxy_url=proxy_url, stealth=stealth
-            )
+            try:
+                network_json = tier2_obscura.capture_network_json(
+                    config.base_url, proxy_url=proxy_url, stealth=stealth
+                )
+            except Exception as e:  # noqa: BLE001
+                diagnostics.append(f"network JSON capture skipped: {str(e)[:160]}")
 
         print(json.dumps({
             "items": items_out,

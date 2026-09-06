@@ -106,11 +106,15 @@ up)
   )
   start_go api 8081 "${egress_env[@]}"
   start_go orchestrator - "${egress_env[@]}"
+  # Chromium (tier 2's fallback) crashes under ~512m on a real page —
+  # "Page crashed" mid-render, which reads like a site problem rather than a
+  # cap. Still bounded: a memory bomb dies, it just needs room for a browser
+  # now that a browser actually runs here.
   start_go runner 8090 \
     SCRAPER_IMAGE=agentic-scrapper-worker-scrape \
     SANDBOX_NETWORK=agentic-scrapper_sandbox \
     HOST_SECCOMP_PATH="$ROOT/sandbox/seccomp.json" \
-    SANDBOX_MEMORY_LIMIT=512m \
+    SANDBOX_MEMORY_LIMIT=2g \
     SANDBOX_JOB_TIMEOUT_SECONDS=120 \
     SANDBOX_PROXY_URL=http://egress-proxy:3128
   cd "$ROOT"

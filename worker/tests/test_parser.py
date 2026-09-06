@@ -90,3 +90,45 @@ def test_templated_hostname_is_not_falsely_rejected():
     raw = _swap(VALID_SKILL_MD, "https://pinterest.com/{username}/{board}", "https://example.com/{username}/{board}")
     config, _ = parse_connector(raw)
     assert config.base_url.startswith("https://example.com/")
+
+
+# --- extra_domains: the CDN a record's images actually live on -------------
+
+def _skill(extra: str) -> str:
+    return f"""---
+name: shop
+base_url: "https://shop.example.com/"
+auth: none
+rate_limit: "1 req / 2s"
+pagination:
+  type: none
+  max_pages: 1
+selectors:
+  item: ".card"
+  image: "img"
+output_schema: [image]
+allowed_actions: [read, extract]
+{extra}---
+"""
+
+
+def test_extra_domains_are_parsed():
+    config, _ = parse_connector(_skill("extra_domains:\n  - cdn.shopify.com\n"))
+    assert config.extra_domains == ["cdn.shopify.com"]
+
+
+def test_extra_domains_default_to_empty():
+    config, _ = parse_connector(_skill(""))
+    assert config.extra_domains == []
+
+
+def test_extra_domains_reject_urls_not_hostnames():
+    """These become squid dstdomain entries, where a scheme or path silently
+    matches nothing — a connector that looks allowed and never is."""
+    with pytest.raises(Exception):
+        parse_connector(_skill("extra_domains:\n  - https://cdn.example.com/path\n"))
+
+
+def test_extra_domains_reject_loopback():
+    with pytest.raises(Exception):
+        parse_connector(_skill("extra_domains:\n  - localhost\n"))
