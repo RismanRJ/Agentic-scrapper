@@ -13,6 +13,29 @@ export function Boards() {
   }
   useEffect(refresh, []);
 
+  async function rename(b: Board) {
+    const next = window.prompt("Board name", b.name);
+    if (!next || next === b.name) return;
+    try {
+      await boards.rename(b.id, next);
+      refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // Deleting a board removes the board, not the items on it — they were
+  // scraped, not created here, and other boards may hold the same ones.
+  async function remove(b: Board) {
+    if (!window.confirm(`Delete the board \u201c${b.name}\u201d?\n\nThe items stay in your library.`)) return;
+    try {
+      await boards.remove(b.id);
+      refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function create(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) return;
@@ -75,7 +98,11 @@ export function Boards() {
                 <td>{b.name}</td>
                 <td className="mono">{b.item_count ?? 0}</td>
                 <td style={{ textAlign: "right" }}>
-                  <button className="ghost" onClick={() => openBoard(b.id)}>Open</button>
+                  <div className="row" style={{ justifyContent: "flex-end" }}>
+                    <button className="ghost" onClick={() => openBoard(b.id)}>Open</button>
+                    <button className="ghost" onClick={() => rename(b)}>Rename</button>
+                    <button className="ghost danger" onClick={() => remove(b)}>Delete</button>
+                  </div>
                 </td>
               </tr>
             ))}

@@ -1,0 +1,78 @@
+"""Connector editor scoping (§2a), consumed from scrape.light.
+
+Takes the owner's plain-language change request plus the connector's
+current config, and answers with the settings it maps onto and the things
+this platform cannot do. The answer drives a form, so everything in it is
+validated against the capability catalogue first — see agents/capabilities.
+"""
+
+from __future__ import annotations
+
+import json
+
+from agents import capabilities
+from celery_app import app
+from connector.parser import parse_connector
+from db import get_conn
+
+
+@app.task(name="tasks.scope_connector")
+def scope_connector(connector_id: str) -> None:
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT scope_request, raw_skill_md, run_every_days, retention_days, "
+            "notify_on_finish FROM connectors WHERE id = %s",
+            (connector_id,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        return
+    request, raw_skill_md, run_every, retention, notify = row
+    if not request:
+        return
+
+    try:
+        result = capabilities.scope(request, _current_settings(
+            raw_skill_md, run_every, retention, notify
+        ))
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE connectors SET scope_status='ready', scope_result=%s::jsonb, "
+                "scope_error=NULL WHERE id=%s",
+                (json.dumps(result), connector_id),
+            )
+            conn.commit()
+    except Exception as e:  # noqa: BLE001 - the editor must see why, not hang on 'running'
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE connectors SET scope_status='failed', scope_error=%s WHERE id=%s",
+                (str(e)[:1000], connector_id),
+            )
+            conn.commit()
+        raise
+
+
+def _current_settings(raw_skill_md: str, run_every: int, retention: int, notify: bool) -> dict:
+    """What the connector is set to now, in the catalogue's own terms.
+
+    Given to the model so it proposes changes rather than restating the
+    config, and so "scrape one more page" resolves against a real number.
+    """
+    settings = {
+        "run_every_days": run_every,
+        "retention_days": retention,
+        "notify_on_finish": notify,
+    }
+    try:
+        config, _ = parse_connector(raw_skill_md)
+    except Exception:  # noqa: BLE001 - a draft mid-edit may not parse yet
+        return settings
+
+    settings.update({
+        "max_pages": config.pagination.max_pages,
+        "pagination_type": config.pagination.type.value,
+        "rate_limit": config.rate_limit,
+        "fields": {k: v for k, v in config.selectors.items() if k != "item"},
+        "extra_domains": list(config.extra_domains),
+    })
+    return settings

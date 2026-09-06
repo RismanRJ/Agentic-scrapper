@@ -28,4 +28,5 @@ app.conf.update(
 
 import ml_tasks  # noqa: E402,F401  (registers the `ml` queue task)
 import probe_tasks  # noqa: E402,F401  (registers the connector-builder probe)
+import scope_tasks  # noqa: E402,F401  (registers the connector-editor scoping pass)
 import tasks  # noqa: E402,F401  (registers @app.task functions on import)

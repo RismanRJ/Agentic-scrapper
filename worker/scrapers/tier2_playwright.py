@@ -34,6 +34,7 @@ def render(
     proxy_url: str | None = None,
     stealth: bool = False,
     blocked_hosts: set[str] | None = None,
+    scroll_steps: int = SCROLL_STEPS,
 ) -> str:
     """Return the page's HTML after Chromium has run its JavaScript.
 
@@ -81,7 +82,7 @@ def render(
                 # the page — take what rendered.
                 pass
 
-            _scroll(page)
+            _scroll(page, scroll_steps)
             page.wait_for_timeout(SETTLE_MS)
             return page.content()
         finally:
@@ -103,11 +104,21 @@ def _note_failed(request, sink: set[str]) -> None:
         sink.add(host)
 
 
-def _scroll(page) -> None:
-    """Nudge lazy-loaded listings into the DOM."""
-    for _ in range(SCROLL_STEPS):
+def _scroll(page, steps: int = SCROLL_STEPS) -> None:
+    """Nudge lazy-loaded listings into the DOM.
+
+    Stops early when the page stops growing: an infinite-scroll listing
+    that has reached its end keeps answering scrolls without adding
+    anything, and there is no point paying for the remaining rounds.
+    """
+    last_height = 0
+    for _ in range(steps):
         try:
             page.evaluate("window.scrollBy(0, document.body.scrollHeight)")
             page.wait_for_timeout(SCROLL_PAUSE_MS)
+            height = page.evaluate("document.body.scrollHeight") or 0
+            if height <= last_height:
+                return
+            last_height = height
         except Exception:
             return

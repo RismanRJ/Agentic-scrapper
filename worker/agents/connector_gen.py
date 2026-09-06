@@ -356,8 +356,19 @@ def asset_domains(html: str, proposal: dict, url: str) -> list[str]:
     return [h for h, _ in sorted(hosts.items(), key=lambda kv: -kv[1])][:3]
 
 
+# One page is the honest default for a first proposal: the preview the user
+# confirms is built from a single fetch, so promising more pages than were
+# actually looked at would be claiming something unverified. The editor is
+# where that gets raised deliberately, against the cap in the schema.
+DEFAULT_MAX_PAGES = 1
+
+
 def render_skill_md(
-    proposal: dict, url: str, rate_limit: str = "1 req / 2s", extra_domains: list[str] | None = None
+    proposal: dict,
+    url: str,
+    rate_limit: str = "1 req / 2s",
+    extra_domains: list[str] | None = None,
+    max_pages: int = DEFAULT_MAX_PAGES,
 ) -> str:
     """Render the proposal as the skill.md the rest of the system speaks.
 
@@ -381,7 +392,7 @@ def render_skill_md(
         f'rate_limit: "{rate_limit}"\n'
         "pagination:\n"
         f'  type: {proposal["pagination"]}\n'
-        "  max_pages: 1\n"
+        f"  max_pages: {max_pages}\n"
         "selectors:\n"
         f"{selector_lines}\n"
         "output_schema:\n"

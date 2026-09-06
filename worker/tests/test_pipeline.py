@@ -91,3 +91,16 @@ def test_palette_finds_the_dominant_colour():
 
 def test_palette_returns_none_for_non_images():
     assert palette.extract_palette(b"not an image") is None
+
+
+def test_notify_job_finished_never_raises(monkeypatch):
+    """A run's records are already stored by the time this is called.
+    Failing the job over an unsent notification would trade something that
+    matters for something that doesn't."""
+    import tasks
+
+    def broken_conn():
+        raise RuntimeError("database is gone")
+
+    monkeypatch.setattr(tasks, "get_conn", broken_conn)
+    tasks.notify_job_finished("00000000-0000-0000-0000-000000000000", "succeeded", "x")

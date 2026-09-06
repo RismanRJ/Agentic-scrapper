@@ -21,8 +21,9 @@ from bs4 import BeautifulSoup
 from connector.schema import ConnectorConfig, PaginationType
 
 from . import tier2_obscura, tier2_playwright
-from .extract import extract_items, find_next_page
 from .ladder import ScrapedItem
+from .paginate import walk
+from .tier2_playwright import SCROLL_STEPS
 
 # A real page has more than this once scripts and styling are stripped.
 # Sized off an observed failure: a production storefront that rendered as
@@ -38,26 +39,19 @@ def fetch(
     proxy_url: str | None = None,
     stealth: bool = False,
 ) -> list[ScrapedItem]:
-    items: list[ScrapedItem] = []
-    page_url = config.base_url
-    if not config.selectors.get("item"):
-        return items
+    # Infinite scroll is a browser capability, so this is the tier that can
+    # honour it: instead of walking URLs, scroll further for each page the
+    # connector asked for and read the one grown page.
+    scroll_steps = SCROLL_STEPS
+    if config.pagination.type == PaginationType.INFINITE_SCROLL:
+        scroll_steps = SCROLL_STEPS * config.pagination.max_pages
 
-    for _ in range(config.pagination.max_pages):
-        html = render(page_url, proxy_url=proxy_url, stealth=stealth)
-        page_items = extract_items(html, config, page_url)
-        if not page_items:
-            break
-        items.extend(page_items)
+    def fetch_page(page_url: str) -> str:
+        return render(
+            page_url, proxy_url=proxy_url, stealth=stealth, scroll_steps=scroll_steps
+        )
 
-        if config.pagination.type != PaginationType.NEXT_BUTTON:
-            break
-        next_url = find_next_page(html, page_url)
-        if not next_url:
-            break
-        page_url = next_url
-
-    return items
+    return walk(config, fetch_page)
 
 
 def render(
@@ -66,6 +60,7 @@ def render(
     proxy_url: str | None = None,
     stealth: bool = False,
     blocked_hosts: set[str] | None = None,
+    scroll_steps: int = SCROLL_STEPS,
 ) -> str:
     """Render a page, escalating engines until one produces real content.
 
@@ -87,7 +82,11 @@ def render(
     if tier2_playwright.is_available():
         try:
             return tier2_playwright.render(
-                url, proxy_url=proxy_url, stealth=stealth, blocked_hosts=blocked_hosts
+                url,
+                proxy_url=proxy_url,
+                stealth=stealth,
+                blocked_hosts=blocked_hosts,
+                scroll_steps=scroll_steps,
             )
         except Exception as e:
             attempts.append(f"chromium failed: {str(e)[:160]}")

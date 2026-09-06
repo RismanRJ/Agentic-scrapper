@@ -148,7 +148,7 @@ def test_blocked_hosts_are_collected_from_chromium(monkeypatch):
     monkeypatch.setattr(tier2.tier2_obscura, "_render", lambda *a, **k: CRASHED_SPA)
     monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
 
-    def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None):
+    def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None, scroll_steps=3):
         blocked_hosts.add("api.example.net")
         return REAL_PAGE
 

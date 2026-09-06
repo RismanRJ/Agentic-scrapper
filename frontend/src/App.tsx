@@ -3,6 +3,9 @@ import { api, ApiError, getToken, setToken, type Connector } from "./api";
 import { Builder } from "./Builder";
 import { Library, RiskPill } from "./Library";
 import { Boards } from "./Boards";
+import { ConnectorEditor } from "./ConnectorEditor";
+import { ConnectorSettings } from "./ConnectorSettings";
+import { Notifications } from "./Notifications";
 
 type Tab = "build" | "library" | "mine" | "boards";
 
@@ -10,6 +13,7 @@ export default function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
   const [tab, setTab] = useState<Tab>("build");
   const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     if (!authed) return;
@@ -37,28 +41,93 @@ export default function App() {
             </button>
             <button aria-selected={tab === "boards"} onClick={() => setTab("boards")}>Boards</button>
           </nav>
+          <Notifications />
           <button className="ghost" onClick={() => { setToken(null); setAuthed(false); }}>
             Sign out
           </button>
         </div>
       </header>
 
-      {tab === "build" && <Builder onSaved={refresh} />}
-      {tab === "library" && <Library onCloned={refresh} />}
-      {tab === "mine" && <MyConnectors rows={connectors} onChange={refresh} />}
-      {tab === "boards" && <Boards />}
+      {editing ? (
+        <ConnectorEditor
+          connectorId={editing}
+          onBack={() => { setEditing(null); refresh(); }}
+          onSubmitted={() => { setEditing(null); refresh(); setTab("mine"); }}
+        />
+      ) : (
+        <>
+          {tab === "build" && <Builder onSaved={refresh} />}
+          {tab === "library" && <Library onCloned={refresh} />}
+          {tab === "mine" && (
+            <MyConnectors rows={connectors} onChange={refresh} onEdit={setEditing} />
+          )}
+          {tab === "boards" && <Boards />}
+        </>
+      )}
     </div>
   );
 }
 
-function MyConnectors({ rows, onChange }: { rows: Connector[]; onChange: () => void }) {
+function MyConnectors({
+  rows,
+  onChange,
+  onEdit,
+}: {
+  rows: Connector[];
+  onChange: () => void;
+  onEdit: (id: string) => void;
+}) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [settingsFor, setSettingsFor] = useState<Connector | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Connector | null>(null);
+  const [impact, setImpact] = useState<{ jobs: number; items: number; items_on_boards: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   async function submit(id: string) {
     setBusy(id);
     try {
       await api.submitConnector(id);
       onChange();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // Deleting cascades to every job and item scraped through this connector,
+  // so the confirmation states the real numbers rather than warning vaguely.
+  async function askDelete(c: Connector) {
+    setError(null);
+    setConfirmDelete(c);
+    setImpact(null);
+    try {
+      setImpact(await api.connectorImpact(c.id));
+    } catch {
+      setImpact(null);
+    }
+  }
+
+  async function doDelete() {
+    if (!confirmDelete) return;
+    setBusy(confirmDelete.id);
+    try {
+      await api.deleteConnector(confirmDelete.id);
+      setConfirmDelete(null);
+      onChange();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function fork(c: Connector) {
+    setBusy(c.id);
+    try {
+      const forked = await api.forkConnector(c.id);
+      onChange();
+      onEdit(forked.id);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -74,7 +143,10 @@ function MyConnectors({ rows, onChange }: { rows: Connector[]; onChange: () => v
       ) : (
         <table className="list">
           <thead>
-            <tr><th>Name</th><th>Source</th><th>Status</th><th>Risk</th><th /></tr>
+            <tr>
+              <th>Name</th><th>Source</th><th>Status</th><th>Risk</th>
+              <th>Schedule</th><th>Keeps</th><th />
+            </tr>
           </thead>
           <tbody>
             {rows.map((c) => (
@@ -83,17 +155,72 @@ function MyConnectors({ rows, onChange }: { rows: Connector[]; onChange: () => v
                 <td className="mono">{c.domain}</td>
                 <td><StatusPill status={c.status} /></td>
                 <td><RiskPill tier={c.risk_tier} /></td>
+                <td className="sub">
+                  {c.run_every_days > 0 ? `every ${c.run_every_days}d` : "manual"}
+                </td>
+                <td className="sub">{c.retention_days}d</td>
                 <td style={{ textAlign: "right" }}>
-                  {(c.status === "draft" || c.status === "rejected") && (
-                    <button className="ghost" onClick={() => submit(c.id)} disabled={busy === c.id}>
-                      {busy === c.id ? "Sending…" : "Send for review"}
-                    </button>
-                  )}
+                  <div className="row" style={{ justifyContent: "flex-end" }}>
+                    {(c.status === "draft" || c.status === "rejected") && (
+                      <>
+                        <button className="ghost" onClick={() => onEdit(c.id)}>Edit</button>
+                        <button className="ghost" onClick={() => submit(c.id)} disabled={busy === c.id}>
+                          {busy === c.id ? "Sending…" : "Send for review"}
+                        </button>
+                      </>
+                    )}
+                    {c.status === "approved" && (
+                      <button className="ghost" onClick={() => fork(c)} disabled={busy === c.id}>
+                        Fork &amp; edit
+                      </button>
+                    )}
+                    <button className="ghost" onClick={() => setSettingsFor(c)}>Settings</button>
+                    <button className="ghost danger" onClick={() => askDelete(c)}>Delete</button>
+                  </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+
+      {settingsFor && (
+        <ConnectorSettings
+          connector={settingsFor}
+          onClose={() => setSettingsFor(null)}
+          onSaved={() => { setSettingsFor(null); onChange(); }}
+        />
+      )}
+
+      {confirmDelete && (
+        <div className="modal-backdrop" onClick={() => setConfirmDelete(null)}>
+          <div className="card modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Delete “{confirmDelete.name}”?</h2>
+            {impact ? (
+              <p className="sub">
+                This also deletes <strong>{impact.items}</strong> scraped item
+                {impact.items === 1 ? "" : "s"} from <strong>{impact.jobs}</strong> run
+                {impact.jobs === 1 ? "" : "s"}
+                {impact.items_on_boards > 0 && (
+                  <>, including <strong>{impact.items_on_boards}</strong> currently on a board</>
+                )}
+                . This cannot be undone.
+              </p>
+            ) : (
+              <p className="sub">
+                This deletes the connector and everything scraped through it.
+                This cannot be undone.
+              </p>
+            )}
+            {error && <div className="banner error">{error}</div>}
+            <div className="row" style={{ marginTop: 14 }}>
+              <button className="ghost" onClick={() => setConfirmDelete(null)}>Cancel</button>
+              <button className="primary danger" onClick={doDelete} disabled={busy === confirmDelete.id}>
+                {busy === confirmDelete.id ? "Deleting…" : "Delete permanently"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

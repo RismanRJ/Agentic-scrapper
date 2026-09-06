@@ -44,6 +44,8 @@ def run_scrape_job(job_id: str) -> None:
                 (str(e), job_id),
             )
             conn.commit()
+        # A failed run is the one you most want to hear about.
+        notify_job_finished(job_id, "failed", str(e)[:400])
         raise
 
 
@@ -182,6 +184,8 @@ def _run(job_id: str) -> None:
         )
         conn.commit()
 
+    notify_job_finished(job_id, "succeeded", f"{stored} records stored")
+
 
 def _mapped_metadata(connector_id, raw_skill_md: str, payloads: list[dict]) -> dict[str, dict]:
     """§7: apply the cached JMESPath mapping to captured payloads, deriving it
@@ -271,3 +275,27 @@ def _store(s3, content: bytes, content_type: str, connector_id: str) -> str:
     key = f"{connector_id}/{digest}{ext}"
     s3.put_object(Bucket=BUCKET, Key=key, Body=content, ContentType=content_type)
     return key
+
+
+def notify_job_finished(job_id: str, state: str, detail: str) -> None:
+    """Tell the owner their run finished, if they asked to be told.
+
+    Opt-in per connector: a notification nobody asked for is noise, and
+    noise is what makes people stop reading notifications. Never raises —
+    the run is already recorded, and failing it over an unsent notice would
+    trade something that matters for something that does not.
+    """
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO notifications (user_id, kind, title, body, job_id)
+                SELECT j.owner_id, %s, c.name || ' run ' || %s, %s, j.id
+                FROM jobs j JOIN connectors c ON c.id = j.connector_id
+                WHERE j.id = %s AND c.notify_on_finish
+                """,
+                (f"job_{state}", state, detail, job_id),
+            )
+            conn.commit()
+    except Exception:  # noqa: BLE001
+        pass

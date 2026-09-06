@@ -64,6 +64,54 @@ export type Connector = {
   domain: string;
   status: string;
   risk_tier: string | null;
+  run_every_days: number;
+  retention_days: number;
+  notify_on_finish: boolean;
+  last_run_at: string | null;
+};
+
+// One row of the form the editor renders. The shape comes from the
+// platform's capability catalogue, not from the model — the model only
+// says which of these a request maps onto (worker/agents/capabilities.py).
+export type ScopeChange = {
+  field: string;
+  value: unknown;
+  reason: string;
+  type: "int" | "bool" | "choice" | "list" | "fields";
+  label: string;
+  help: string;
+  min?: number;
+  max?: number;
+  options?: string[];
+};
+
+export type ScopeResult = {
+  summary: string;
+  changes: ScopeChange[];
+  unsupported: { request: string; reason: string }[];
+};
+
+export type ConnectorDetail = Connector & {
+  skill_md: string;
+  scope_status: "running" | "ready" | "failed" | null;
+  scope_result?: ScopeResult;
+  scope_error: string | null;
+};
+
+export type ConnectorImpact = {
+  jobs: number;
+  items: number;
+  items_on_boards: number;
+};
+
+export type AppNotification = {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  job_id: string | null;
+  read_at: string | null;
+  created_at: string;
 };
 
 export const api = {
@@ -91,6 +139,29 @@ export const api = {
     request<Connector>(`/probes/${id}/accept`, { method: "POST" }),
 
   listConnectors: () => request<Connector[]>("/connectors"),
+  getConnector: (id: string) => request<ConnectorDetail>(`/connectors/${id}`),
+  updateConnector: (
+    id: string,
+    settings: Partial<Pick<Connector, "run_every_days" | "retention_days" | "notify_on_finish">>
+  ) => request<Connector>(`/connectors/${id}`, { method: "PATCH", body: JSON.stringify(settings) }),
+  forkConnector: (id: string) =>
+    request<{ id: string; name: string }>(`/connectors/${id}/fork`, { method: "POST" }),
+  saveConnectorConfig: (id: string, skill_md: string) =>
+    request<{ status: string }>(`/connectors/${id}/config`, {
+      method: "PUT",
+      body: JSON.stringify({ skill_md }),
+    }),
+  scopeConnector: (id: string, req: string) =>
+    request<{ status: string }>(`/connectors/${id}/scope`, {
+      method: "POST",
+      body: JSON.stringify({ request: req }),
+    }),
+  connectorImpact: (id: string) => request<ConnectorImpact>(`/connectors/${id}/impact`),
+  deleteConnector: (id: string) =>
+    request<{ deleted: string }>(`/connectors/${id}`, { method: "DELETE" }),
+  notifications: () => request<AppNotification[]>("/notifications"),
+  markNotificationsRead: () =>
+    request<{ ok: boolean }>("/notifications/read", { method: "POST" }),
 
   submitConnector: (id: string) =>
     request<{ status: string }>(`/connectors/${id}/submit`, { method: "POST" }),
@@ -130,4 +201,7 @@ export const boards = {
       body: JSON.stringify({ items }),
     }),
   arrange: (id: string) => request<{ order: string[] }>(`/boards/${id}/arrange`),
+  rename: (id: string, name: string) =>
+    request<Board>(`/boards/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  remove: (id: string) => request<{ deleted: string }>(`/boards/${id}`, { method: "DELETE" }),
 };

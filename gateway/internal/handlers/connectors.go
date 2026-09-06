@@ -77,7 +77,8 @@ func (h *Handler) ListConnectors(c *gin.Context) {
 	}
 
 	rows, err := h.DB.Query(c.Request.Context(), `
-		SELECT id, name, domain, status, risk_tier, created_at
+		SELECT id, name, domain, status, risk_tier, created_at,
+		       run_every_days, retention_days, notify_on_finish, last_run_at
 		FROM connectors WHERE owner_id = $1::uuid ORDER BY created_at DESC`,
 		ownerID.String(),
 	)
@@ -88,18 +89,25 @@ func (h *Handler) ListConnectors(c *gin.Context) {
 	defer rows.Close()
 
 	type connectorSummary struct {
-		ID        string    `json:"id"`
-		Name      string    `json:"name"`
-		Domain    string    `json:"domain"`
-		Status    string    `json:"status"`
-		RiskTier  *string   `json:"risk_tier"`
-		CreatedAt time.Time `json:"created_at"`
+		ID             string     `json:"id"`
+		Name           string     `json:"name"`
+		Domain         string     `json:"domain"`
+		Status         string     `json:"status"`
+		RiskTier       *string    `json:"risk_tier"`
+		CreatedAt      time.Time  `json:"created_at"`
+		RunEveryDays   int        `json:"run_every_days"`
+		RetentionDays  int        `json:"retention_days"`
+		NotifyOnFinish bool       `json:"notify_on_finish"`
+		LastRunAt      *time.Time `json:"last_run_at"`
 	}
 
 	out := []connectorSummary{}
 	for rows.Next() {
 		var row connectorSummary
-		if err := rows.Scan(&row.ID, &row.Name, &row.Domain, &row.Status, &row.RiskTier, &row.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&row.ID, &row.Name, &row.Domain, &row.Status, &row.RiskTier, &row.CreatedAt,
+			&row.RunEveryDays, &row.RetentionDays, &row.NotifyOnFinish, &row.LastRunAt,
+		); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read connectors"})
 			return
 		}

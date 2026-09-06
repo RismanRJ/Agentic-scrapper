@@ -72,3 +72,12 @@ func envOr(key, fallback string) string {
 	}
 	return fallback
 }
+
+// Delete removes a stored object.
+//
+// Used by the retention sweep: the promise is that scraped third-party
+// content is gone after its window, and a deleted row with the bytes still
+// sitting in the bucket would honour the wording and none of the intent.
+func (s *Store) Delete(ctx context.Context, objectKey string) error {
+	return s.client.RemoveObject(ctx, s.bucket, objectKey, minio.RemoveObjectOptions{})
+}

@@ -36,9 +36,9 @@ import socket
 import subprocess
 from urllib.parse import urlsplit, urlunsplit
 
-from connector.schema import ConnectorConfig, PaginationType
+from connector.schema import ConnectorConfig
 
-from .extract import extract_items, find_next_page
+from .paginate import walk
 from .ladder import ScrapedItem
 from .tier1_requests import _get_page  # size-capped, env-proxy-aware GET
 
@@ -96,30 +96,13 @@ def fetch(
     if not is_available():
         raise NotImplementedError(f"{OBSCURA_BIN} binary not found on PATH")
 
-    items: list[ScrapedItem] = []
-    page_url = config.base_url
-    if not config.selectors.get("item"):
-        return items
+    # Shares the one page walker: next_button and numbered both work here.
+    # Infinite scroll does not — that needs JS-driven scrolling, which is
+    # why tier2.fetch routes such connectors through chromium instead.
+    def fetch_page(page_url: str) -> str:
+        return _render(page_url, proxy_url=proxy_url, stealth=stealth)
 
-    for _ in range(config.pagination.max_pages):
-        html = _render(page_url, proxy_url=proxy_url, stealth=stealth)
-        page_items = extract_items(html, config, page_url)
-        if not page_items:
-            break
-        items.extend(page_items)
-
-        # Same pagination support as tier 1. INFINITE_SCROLL would need
-        # JS-driven scrolling (repeated --eval scroll + re-dump); not
-        # implemented here, so it behaves as a single-page fetch — the same
-        # limitation tier 1 already has, not a new regression.
-        if config.pagination.type != PaginationType.NEXT_BUTTON:
-            break
-        next_url = find_next_page(html, page_url)
-        if not next_url:
-            break
-        page_url = next_url
-
-    return items
+    return walk(config, fetch_page)
 
 
 def capture_network_json(

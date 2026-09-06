@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/rismanj/agentic-scrapper/gateway/internal/allowlist"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/config"
 	"github.com/rismanj/agentic-scrapper/gateway/internal/db"
+	"github.com/rismanj/agentic-scrapper/gateway/internal/schedule"
+	"github.com/rismanj/agentic-scrapper/gateway/internal/storage"
 )
 
 // jobTimeout is how long a job may sit in 'running' before the orchestrator
@@ -34,6 +37,27 @@ func main() {
 	}
 	defer pool.Close()
 
+	// Scheduling enqueues real jobs, so the orchestrator needs the same
+	// broker the API pushes to.
+	opts, err := redis.ParseURL(os.Getenv("REDIS_URL"))
+	if err != nil {
+		log.Fatalf("redis url: %v", err)
+	}
+	rdb := redis.NewClient(opts)
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Fatalf("redis: %v", err)
+	}
+	defer rdb.Close()
+
+	// Optional, like the API: without it retention still deletes the rows,
+	// it just cannot remove the objects — which it logs rather than hides,
+	// because a retention promise half-kept is worth knowing about.
+	store, err := storage.New()
+	if err != nil {
+		log.Printf("object storage unavailable, expired files will not be removed: %v", err)
+		store = nil
+	}
+
 	// Reuses the reconciliation ticker rather than adding a service or a
 	// notification channel: approvals are rare and a sub-minute delay before
 	// a newly approved domain becomes reachable is fine. Probes are not —
@@ -49,6 +73,8 @@ func main() {
 	for {
 		reconcile(ctx, pool)
 		syncAllowlist(ctx, pool, allowlistPath, proxyContainer)
+		schedule.Due(ctx, pool, rdb)
+		schedule.Retain(ctx, pool, store)
 		<-ticker.C
 	}
 }

@@ -10,7 +10,7 @@ is one optional field, not the reason a record exists.
 
 from __future__ import annotations
 
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 
@@ -54,11 +54,47 @@ def extract_items(html: str, config: ConnectorConfig, page_url: str) -> list[Scr
 
 
 def find_next_page(html: str, page_url: str) -> str | None:
+    """The next page's URL, for sites that link to it.
+
+    `rel=next` is the reliable signal and is tried first. Failing that,
+    fall back to a link whose visible text is a next-page affordance —
+    plenty of listings never set rel, and a "next ›" link is unambiguous
+    enough to follow when the alternative is stopping at page one.
+    """
     soup = BeautifulSoup(html, "html.parser")
     next_link = soup.select_one("a[rel=next]")
-    if next_link is None or not next_link.get("href"):
-        return None
-    return urljoin(page_url, next_link["href"])
+    if next_link is not None and next_link.get("href"):
+        return urljoin(page_url, next_link["href"])
+
+    for link in soup.select("a[href]"):
+        text = link.get_text(strip=True).lower()
+        label = " ".join(
+            [text, str(link.get("aria-label") or ""), str(link.get("title") or "")]
+        ).lower()
+        if any(m in label for m in NEXT_LABELS):
+            return urljoin(page_url, link["href"])
+    return None
+
+
+# Matched against link text and aria-label. Deliberately narrow: "more" on
+# its own matches "more info" and "read more" far more often than a pager.
+NEXT_LABELS = ("next page", "next »", "next ›", "next>", "next →", "next", "›", "»", "→")
+
+
+def numbered_page_url(page_url: str, page_number: int) -> str:
+    """Page N of a numbered listing.
+
+    Numbered pagination is a URL convention, not markup: the page carries
+    links to 1..n but which parameter drives it is a property of the site.
+    `?page=N` is overwhelmingly the common case, and if the URL already
+    names a page parameter, that one is reused rather than guessed at.
+    """
+    parsed = urlparse(page_url)
+    params = parse_qs(parsed.query, keep_blank_values=True)
+
+    key = next((k for k in ("page", "p", "pg", "pageNumber") if k in params), "page")
+    params[key] = [str(page_number)]
+    return urlunparse(parsed._replace(query=urlencode(params, doseq=True)))
 
 
 def _extract_image(card, image_selector: str | None, page_url: str) -> str | None:

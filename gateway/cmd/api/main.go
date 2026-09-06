@@ -67,6 +67,15 @@ func main() {
 		authorized.GET("/connectors", h.ListConnectors)
 		authorized.POST("/connectors", h.CreateConnector)
 		authorized.POST("/connectors/:id/submit", h.SubmitConnector)
+		// Operational settings and lifecycle. An approved connector's config
+		// is immutable — fork it to change what it scrapes (operations.go).
+		authorized.GET("/connectors/:id", h.GetConnector)
+		authorized.PATCH("/connectors/:id", h.UpdateConnector)
+		authorized.PUT("/connectors/:id/config", h.SaveConnectorConfig)
+		authorized.POST("/connectors/:id/fork", h.ForkConnector)
+		authorized.GET("/connectors/:id/impact", h.ConnectorImpact)
+		authorized.DELETE("/connectors/:id", h.DeleteConnector)
+		authorized.POST("/connectors/:id/scope", h.ScopeConnectorChange)
 		// §2a connector builder: URL + description -> proposed skill.md.
 		authorized.POST("/probes", h.CreateProbe)
 		authorized.GET("/probes/:id", h.GetProbe)
@@ -79,10 +88,14 @@ func main() {
 		authorized.GET("/boards", h.ListBoards)
 		authorized.POST("/boards", h.CreateBoard)
 		authorized.GET("/boards/:id", h.GetBoard)
+		authorized.PATCH("/boards/:id", h.RenameBoard)
+		authorized.DELETE("/boards/:id", h.DeleteBoard)
 		authorized.PUT("/boards/:id/layout", h.SaveLayout)
 		authorized.GET("/boards/:id/arrange", h.ArrangeBoard)
 		authorized.POST("/jobs", h.CreateJob)
 		authorized.GET("/jobs/:id", h.GetJob)
+		authorized.GET("/notifications", h.ListNotifications)
+		authorized.POST("/notifications/read", h.MarkNotificationsRead)
 	}
 
 	// §6b review flow. Admin-only: risk tier is what unlocks stealth (§6a),

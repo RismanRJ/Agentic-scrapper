@@ -14,10 +14,10 @@ import time
 
 import requests
 
-from connector.schema import ConnectorConfig, PaginationType
+from connector.schema import ConnectorConfig
 
-from .extract import extract_items, find_next_page
 from .ladder import ScrapedItem
+from .paginate import walk
 
 REQUEST_TIMEOUT = 15
 USER_AGENT = "Mozilla/5.0 (compatible; AgenticScrapperBot/0.1)"
@@ -40,31 +40,19 @@ def _min_interval_seconds(rate_limit: str) -> float:
 
 
 def fetch(config: ConnectorConfig, fallback_body: str) -> list[ScrapedItem]:
-    items: list[ScrapedItem] = []
-    page_url = config.base_url
-    if not config.selectors.get("item"):
-        return items
-
     min_interval = _min_interval_seconds(config.rate_limit)
+    fetched = 0
 
-    for page_num in range(config.pagination.max_pages):
-        if page_num > 0 and min_interval > 0:
+    def fetch_page(page_url: str) -> str:
+        # The connector's declared rate limit is a promise to the site, so
+        # it applies between pages, not just between jobs.
+        nonlocal fetched
+        if fetched and min_interval > 0:
             time.sleep(min_interval)
+        fetched += 1
+        return _get_page(page_url)
 
-        html = _get_page(page_url)
-        page_items = extract_items(html, config, page_url)
-        if not page_items:
-            break
-        items.extend(page_items)
-
-        if config.pagination.type != PaginationType.NEXT_BUTTON:
-            break
-        next_url = find_next_page(html, page_url)
-        if not next_url:
-            break
-        page_url = next_url
-
-    return items
+    return walk(config, fetch_page)
 
 
 def _get_page(url: str) -> str:

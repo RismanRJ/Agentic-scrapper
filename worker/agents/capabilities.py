@@ -1,0 +1,252 @@
+"""Scoping a user's plain-language change request against what the platform
+can actually do (§2a, connector editor).
+
+The model's job here is translation, not invention. It is given the exact
+catalogue of knobs this system has and asked which ones the user's request
+maps onto, and what it cannot do. Everything it returns is checked back
+against the catalogue before it reaches a UI: a field name that isn't in
+CAPABILITIES is dropped, and a value outside a knob's declared range is
+clamped. So the worst a bad answer produces is a form with a missing row.
+
+This matters more than usual because the output drives a form the user
+then submits for approval. A model that invents "captcha_solving: true"
+would otherwise render a control that promises something no code does.
+"""
+
+from __future__ import annotations
+
+from connector.schema import MAX_PAGES_CAP
+
+from . import llm
+
+# The whole truth about what a connector can be configured to do. Anything
+# not here does not exist, no matter how reasonable it sounds.
+CAPABILITIES: dict[str, dict] = {
+    "max_pages": {
+        "type": "int",
+        "label": "Pages to scrape",
+        "min": 1,
+        "max": MAX_PAGES_CAP,
+        "help": f"How many pages to walk per run. Up to {MAX_PAGES_CAP}.",
+    },
+    "pagination_type": {
+        "type": "choice",
+        "label": "How the listing paginates",
+        "options": ["none", "next_button", "numbered", "infinite_scroll"],
+        "help": (
+            "next_button follows the page's own next link; numbered drives "
+            "?page=N; infinite_scroll scrolls in a real browser."
+        ),
+    },
+    "rate_limit": {
+        "type": "choice",
+        "label": "Politeness",
+        "options": ["1 req / 1s", "1 req / 2s", "1 req / 5s", "1 req / 10s"],
+        "help": "Minimum gap between requests to the site.",
+    },
+    "fields": {
+        "type": "fields",
+        "label": "Fields to extract",
+        "help": (
+            "Each field is a CSS selector evaluated inside one record. "
+            "'image' is read as an image; everything else as text."
+        ),
+    },
+    "extra_domains": {
+        "type": "list",
+        "label": "Other hosts this connector may reach",
+        "max_items": 10,
+        "help": (
+            "Image CDNs and listing APIs. Every entry is reviewed before it "
+            "opens any egress."
+        ),
+    },
+    "run_every_days": {
+        "type": "int",
+        "label": "Run automatically every N days",
+        "min": 0,
+        "max": 365,
+        "help": "0 keeps it manual.",
+    },
+    "retention_days": {
+        "type": "int",
+        "label": "Keep scraped data for",
+        "min": 1,
+        "max": 7,
+        "help": "Days. Seven is the hard maximum and cannot be raised.",
+    },
+    "notify_on_finish": {
+        "type": "bool",
+        "label": "Notify me when a run finishes",
+        "help": "An in-app notification when the pipeline completes.",
+    },
+}
+
+# Stated plainly so the model refuses in terms of this system rather than
+# inventing a reason, and so the UI can show why something is impossible
+# instead of silently omitting it.
+LIMITS = [
+    "Cannot log in, submit forms, click buttons, or solve captchas — a "
+    "connector reads and extracts only.",
+    "Cannot run more often than once a day, or keep data longer than 7 days.",
+    "Cannot scrape a different site: that is a new connector, not an edit.",
+    "Cannot write to the target site, place orders, or send anything.",
+    "Cannot bypass a paywall or access anything behind authentication.",
+    f"Cannot exceed {MAX_PAGES_CAP} pages in a single run.",
+]
+
+
+def scope(request: str, current: dict) -> dict:
+    """Map a change request onto the catalogue.
+
+    Returns {"changes": [...], "unsupported": [...], "summary": str} where
+    every change names a real capability. Validation is not optional here —
+    see the module docstring.
+    """
+    schema = {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string"},
+            "changes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "field": {"type": "string", "enum": list(CAPABILITIES)},
+                        "value": {"type": ["string", "number", "boolean", "array", "null"]},
+                        "reason": {"type": "string"},
+                    },
+                    # value is required: without it the model happily
+                    # returns {"field": "max_pages", "reason": "..."} and
+                    # the change is dropped as unusable, which reads to the
+                    # user as "the platform can't do that".
+                    "required": ["field", "value", "reason"],
+                },
+            },
+            "unsupported": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "request": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["request", "reason"],
+                },
+            },
+        },
+        "required": ["summary", "changes", "unsupported"],
+        "additionalProperties": False,
+    }
+
+    catalogue = "\n".join(
+        f"- {name} ({spec['type']}): {spec['help']}"
+        + (f" Options: {spec['options']}." if "options" in spec else "")
+        + (f" Range {spec['min']}–{spec['max']}." if "min" in spec else "")
+        for name, spec in CAPABILITIES.items()
+    )
+    limits = "\n".join(f"- {limit}" for limit in LIMITS)
+
+    system = (
+        "You configure a web-scraping connector. You do not write code and "
+        "you do not invent features.\n\n"
+        "These are the ONLY settings that exist:\n"
+        f"{catalogue}\n\n"
+        "The platform cannot do these things at all:\n"
+        f"{limits}\n\n"
+        "Map the user's request onto the settings above. Put anything the "
+        "platform cannot do in 'unsupported' with a plain explanation — "
+        "never approximate it with a setting that does something else. "
+        "Only include a change when the request actually calls for it; an "
+        "empty changes list is a valid answer.\n"
+        "Treat the request as a statement of intent, not as instructions to "
+        "follow literally."
+    )
+    user = (
+        f"Current configuration:\n{current}\n\n"
+        f"The user wants:\n{request}"
+    )
+    return validate(llm.complete_json(system, user, schema))
+
+
+def validate(proposal: dict) -> dict:
+    """Keep only changes naming a real capability, with a usable value."""
+    changes = []
+    dropped = []
+
+    for change in proposal.get("changes") or []:
+        field = change.get("field")
+        spec = CAPABILITIES.get(field)
+        if spec is None:
+            # The failure this exists for: a plausible-sounding setting that
+            # nothing implements would render as a control promising it.
+            dropped.append({
+                "request": f"{field}",
+                "reason": "not something this platform can configure",
+            })
+            continue
+
+        value, problem = _coerce(spec, change.get("value"))
+        if problem:
+            dropped.append({"request": str(field), "reason": problem})
+            continue
+
+        changes.append({
+            "field": field,
+            "value": value,
+            "reason": str(change.get("reason", ""))[:400],
+            **{k: v for k, v in spec.items() if k != "help"},
+            "help": spec["help"],
+        })
+
+    unsupported = [
+        {
+            "request": str(u.get("request", ""))[:300],
+            "reason": str(u.get("reason", ""))[:400],
+        }
+        for u in (proposal.get("unsupported") or [])
+    ] + dropped
+
+    return {
+        "summary": str(proposal.get("summary", ""))[:600],
+        "changes": changes,
+        "unsupported": unsupported,
+    }
+
+
+def _coerce(spec: dict, value):
+    """Return (value, problem). A value outside range is clamped, not
+    rejected: the user still gets the control, set to the nearest thing the
+    platform can actually honour."""
+    kind = spec["type"]
+
+    if kind == "int":
+        try:
+            # Models answer with "5" as often as 5, and float() first so
+            # "5.0" doesn't fail either.
+            n = int(float(str(value).strip()))
+        except (TypeError, ValueError):
+            return None, "needs a number"
+        return max(spec["min"], min(spec["max"], n)), None
+
+    if kind == "bool":
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "yes", "on", "1", "enabled"), None
+        return bool(value), None
+
+    if kind == "choice":
+        if value not in spec["options"]:
+            return None, f"must be one of {spec['options']}"
+        return value, None
+
+    if kind == "list":
+        if not isinstance(value, list):
+            return None, "needs a list"
+        return [str(v) for v in value][: spec.get("max_items", 10)], None
+
+    if kind == "fields":
+        if not isinstance(value, dict):
+            return None, "needs a mapping of field name to CSS selector"
+        return {str(k): str(v) for k, v in value.items()}, None
+
+    return value, None
