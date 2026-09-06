@@ -36,6 +36,7 @@ def render(
     blocked_hosts: set[str] | None = None,
     scroll_steps: int = SCROLL_STEPS,
     json_payloads: list[dict] | None = None,
+    load_images: bool = True,
 ) -> str:
     """Return the page's HTML after Chromium has run its JavaScript.
 
@@ -80,6 +81,16 @@ def render(
                 viewport={"width": 1440, "height": 1000},
             )
             page = context.new_page()
+            if not load_images:
+                # The image URLs still appear in the DOM, which is all the
+                # extractor needs — this only declines to fetch the bytes.
+                # On a 50-product grid that is most of the page's weight.
+                page.route(
+                    "**/*",
+                    lambda route: route.abort()
+                    if route.request.resource_type in ("image", "media", "font")
+                    else route.continue_(),
+                )
             if blocked_hosts is not None:
                 page.on("requestfailed", lambda r: _note_failed(r, blocked_hosts))
             if json_payloads is not None:

@@ -71,6 +71,7 @@ export type Connector = {
   health: "unknown" | "ok" | "degraded" | "broken";
   health_detail: string | null;
   last_item_count: number | null;
+  capture_images: boolean;
 };
 
 // One row of the form the editor renders. The shape comes from the
@@ -198,7 +199,9 @@ export const api = {
   getConnector: (id: string) => request<ConnectorDetail>(`/connectors/${id}`),
   updateConnector: (
     id: string,
-    settings: Partial<Pick<Connector, "run_every_minutes" | "retention_days" | "notify_on_finish">>
+    settings: Partial<
+      Pick<Connector, "run_every_minutes" | "retention_days" | "notify_on_finish" | "capture_images">
+    >
   ) => request<Connector>(`/connectors/${id}`, { method: "PATCH", body: JSON.stringify(settings) }),
   forkConnector: (id: string) =>
     request<{ id: string; name: string }>(`/connectors/${id}/fork`, { method: "POST" }),

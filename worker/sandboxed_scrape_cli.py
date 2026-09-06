@@ -51,6 +51,11 @@ def main() -> int:
         # (§6a): the ladder must never silently escalate a connector into
         # evasion. Anything that isn't explicitly red runs without it.
         stealth = spec.get("risk_tier") == "red"
+        # Images are ~95% of the bytes a scrape moves. When they are not
+        # wanted, the saving is not just storage: the browser is told not
+        # to request them either, so the run is faster and cheaper on
+        # bandwidth as well.
+        capture_images = spec.get("capture_images", True)
         # Route the engine's traffic through the same egress allowlist
         # everything else in the sandbox uses.
         proxy_url = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
@@ -91,7 +96,8 @@ def main() -> int:
             fallback_body,
             tier1_fn=tier1_fetch,
             tier2_fn=lambda c, b: tier2.fetch(
-                c, b, proxy_url=proxy_url, stealth=stealth, json_payloads=captured
+                c, b, proxy_url=proxy_url, stealth=stealth,
+                json_payloads=captured, load_images=capture_images,
             ),
             tier3_fn=lambda c, b: tier3_scrapy.fetch(c, b, raw_skill_md=spec["raw_skill_md"]),
         )
@@ -111,7 +117,7 @@ def main() -> int:
             # An image is one optional facet of a record. A record with no
             # image, or whose image fails to download, is still kept — its
             # fields are the point.
-            if item.image_url:
+            if item.image_url and capture_images:
                 if total_bytes >= MAX_TOTAL_IMAGE_BYTES:
                     diagnostics.append("stopped downloading images: MAX_TOTAL_IMAGE_BYTES reached")
                 else:
@@ -198,31 +204,48 @@ def _probe_html(
     nothing recorded which host the page had been denied, and the model was
     handed a shell with no records in it.
     """
-    from scrapers import tier1_requests, tier2, tier2_playwright
+    from scrapers import tier1_requests, tier2, tier2_obscura, tier2_playwright
 
-    # Chromium first, not obscura-then-chromium as a scrape does. Two
-    # reasons, both specific to probing: it is the only engine that reports
-    # which hosts the page was denied, and obscura "succeeding" is not the
-    # same as the page being right — a listing whose API was refused still
-    # renders a full navigation, so it never looks empty enough to escalate,
-    # and the probe would settle for a page with no records in it.
+    # Chromium first, because it is the only engine that reports which hosts
+    # a page was denied and captures the JSON the page fetched — both of
+    # which the builder needs and neither of which obscura can give.
+    #
+    # But "first" is not "only". The engines fail differently on the same
+    # URL: obscura renders pages chromium is refused outright, because a
+    # bespoke engine does not carry headless Chrome's tells. Preferring
+    # chromium unconditionally is what made a site that obscura reads
+    # perfectly report "could not derive working selectors".
     if tier2_playwright.is_available():
         try:
-            return tier2_playwright.render(
+            html = tier2_playwright.render(
                 config.base_url,
                 proxy_url=proxy_url,
                 stealth=stealth,
                 blocked_hosts=blocked_hosts,
                 json_payloads=json_payloads,
             )
+            if tier2.unusable(html) is None:
+                return html
         except Exception:
             pass
 
+    if tier2_obscura.is_available():
+        try:
+            html = tier2_obscura._render(config.base_url, proxy_url=proxy_url, stealth=stealth)
+            if tier2.unusable(html) is None:
+                return html
+        except Exception:
+            pass
+
+    # Nothing produced a usable page. Return chromium's attempt if we have
+    # one so the caller can say *why* — a bot wall explains itself, and
+    # swallowing it in favour of a plain fetch loses that.
     try:
-        return tier2.render(config.base_url, proxy_url=proxy_url, stealth=stealth)
+        return tier2.render(
+            config.base_url, proxy_url=proxy_url, stealth=stealth,
+            blocked_hosts=blocked_hosts, json_payloads=json_payloads,
+        )
     except Exception:
-        # Rendering can fail outright (no engine installed, a hard crash).
-        # A plain fetch is worse than a render but far better than nothing.
         return tier1_requests._get_page(config.base_url)
 
 

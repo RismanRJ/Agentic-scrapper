@@ -36,6 +36,7 @@ type connectorSettings struct {
 	RunEveryMinutes *int  `json:"run_every_minutes"`
 	RetentionDays   *int  `json:"retention_days"`
 	NotifyOnFinish  *bool `json:"notify_on_finish"`
+	CaptureImages   *bool `json:"capture_images"`
 }
 
 // UpdateConnector changes operational settings. Never the scrape config.
@@ -91,18 +92,19 @@ func (h *Handler) UpdateConnector(c *gin.Context) {
 		}
 	}
 	var runEvery, retention int
-	var notify bool
+	var notify, captureImages bool
 	err = h.DB.QueryRow(c.Request.Context(), `
 		UPDATE connectors SET
 			run_every_minutes = COALESCE($1, run_every_minutes),
 			retention_days    = COALESCE($2, retention_days),
 			notify_on_finish  = COALESCE($3, notify_on_finish),
+			capture_images    = COALESCE($4, capture_images),
 			updated_at        = now()
-		WHERE id = $4::uuid AND owner_id = $5::uuid
-		RETURNING run_every_minutes, retention_days, notify_on_finish`,
-		req.RunEveryMinutes, req.RetentionDays, req.NotifyOnFinish,
+		WHERE id = $5::uuid AND owner_id = $6::uuid
+		RETURNING run_every_minutes, retention_days, notify_on_finish, capture_images`,
+		req.RunEveryMinutes, req.RetentionDays, req.NotifyOnFinish, req.CaptureImages,
 		connectorID.String(), ownerID.String(),
-	).Scan(&runEvery, &retention, &notify)
+	).Scan(&runEvery, &retention, &notify, &captureImages)
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "connector not found"})
 		return
@@ -115,6 +117,7 @@ func (h *Handler) UpdateConnector(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"id": connectorID.String(), "run_every_minutes": runEvery,
 		"retention_days": retention, "notify_on_finish": notify,
+		"capture_images": captureImages,
 	})
 }
 

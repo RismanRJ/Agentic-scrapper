@@ -53,7 +53,7 @@ def _run(job_id: str) -> None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT c.id, c.raw_skill_md, c.owner_id, c.risk_tier, c.name
+            SELECT c.id, c.raw_skill_md, c.owner_id, c.risk_tier, c.name, c.capture_images
             FROM jobs j JOIN connectors c ON c.id = j.connector_id
             WHERE j.id = %s
             """,
@@ -62,9 +62,11 @@ def _run(job_id: str) -> None:
         row = cur.fetchone()
     if row is None:
         raise ValueError(f"job {job_id} or its connector no longer exists")
-    connector_id, raw_skill_md, owner_id, risk_tier, connector_name = row
+    connector_id, raw_skill_md, owner_id, risk_tier, connector_name, capture_images = row
 
-    items, tier_reached, diagnostics, network_json = _run_sandboxed(job_id, raw_skill_md, risk_tier)
+    items, tier_reached, diagnostics, network_json = _run_sandboxed(
+        job_id, raw_skill_md, risk_tier, capture_images
+    )
 
     s3 = get_s3_client()
     # §7: one blob per job. Per-image correlation (payload -> which image)
@@ -284,10 +286,17 @@ def _mapped_metadata(connector_id, raw_skill_md: str, payloads: list[dict]) -> d
         return {}
 
 
-def _run_sandboxed(job_id: str, raw_skill_md: str, risk_tier: str | None = None) -> tuple[list[dict], int, list[str], list[dict]]:
+def _run_sandboxed(job_id: str, raw_skill_md: str, risk_tier: str | None = None,
+                   capture_images: bool = True) -> tuple[list[dict], int, list[str], list[dict]]:
     resp = requests.post(
         f"{RUNNER_URL}/run",
-        json={"job_id": job_id, "raw_skill_md": raw_skill_md, "tier": 1, "risk_tier": risk_tier},
+        json={
+            "job_id": job_id,
+            "raw_skill_md": raw_skill_md,
+            "tier": 1,
+            "risk_tier": risk_tier,
+            "capture_images": capture_images,
+        },
         timeout=RUNNER_HTTP_TIMEOUT,
     )
     resp.raise_for_status()

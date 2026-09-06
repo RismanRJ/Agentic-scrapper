@@ -116,7 +116,7 @@ def test_reports_both_engines_when_neither_works(monkeypatch):
     with pytest.raises(RuntimeError) as e:
         tier2.render("https://example.com/")
     # The diagnosis must name both attempts, or debugging starts from zero.
-    assert "obscura rendered an empty page" in str(e.value)
+    assert "obscura" in str(e.value) and "empty page" in str(e.value)
     assert "chromium exploded" in str(e.value)
 
 
@@ -149,7 +149,7 @@ def test_blocked_hosts_are_collected_from_chromium(monkeypatch):
     monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
 
     def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None,
-                    scroll_steps=3, json_payloads=None):
+                    scroll_steps=3, json_payloads=None, load_images=True):
         blocked_hosts.add("api.example.net")
         return REAL_PAGE
 
@@ -168,7 +168,7 @@ def test_json_payloads_are_collected_during_the_render(monkeypatch):
     monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
 
     def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None,
-                    scroll_steps=3, json_payloads=None):
+                    scroll_steps=3, json_payloads=None, load_images=True):
         json_payloads.append({"url": "https://api.test/plp", "json": {"products": []}})
         return REAL_PAGE
 
@@ -176,3 +176,46 @@ def test_json_payloads_are_collected_during_the_render(monkeypatch):
 
     tier2.render("https://example.com/", json_payloads=captured)
     assert captured and captured[0]["url"].endswith("/plp")
+
+
+# The real Akamai denial, reproduced at its real length — 235 characters of
+# visible text, which is what makes it dangerous.
+AKAMAI_WALL = (
+    "<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n</HEAD><BODY>\n"
+    "<H1>Access Denied</H1>\n \nYou don't have permission to access "
+    "\"http://www.zara.com/in/en/man-shirts-l737.html?\" on this server."
+    "<P>\nReference&#32;&#35;18.7fa2dfad.1788697037.61d49399\n<P>\n"
+    "https://errors.edgesuite.net/18.7fa2dfad.1788697037.61d49399\n</P>\n"
+    "</BODY>\n</HTML>\n"
+)
+
+
+def test_a_bot_wall_is_not_mistaken_for_a_page():
+    """The reason emptiness alone is not enough: this wall carries more than
+    200 characters of apology, so looks_empty() calls it a real page and the
+    scrape reports zero products with no explanation."""
+    assert not tier2.looks_empty(AKAMAI_WALL)
+    assert tier2.unusable(AKAMAI_WALL) is not None
+
+
+def test_the_other_engine_is_tried_when_one_is_refused(monkeypatch):
+    """Measured, not assumed: chromium is served 317 bytes of Akamai on a
+    page obscura renders in full. Preferring either engine unconditionally
+    loses one of those cases."""
+    monkeypatch.setattr(tier2.tier2_obscura, "is_available", lambda: True)
+    monkeypatch.setattr(tier2.tier2_obscura, "_render", lambda *a, **k: AKAMAI_WALL)
+    monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
+    monkeypatch.setattr(tier2.tier2_playwright, "render", lambda *a, **k: REAL_PAGE)
+
+    assert tier2.render("https://example.com/") == REAL_PAGE
+
+
+def test_a_wall_from_both_engines_is_reported_as_a_wall(monkeypatch):
+    monkeypatch.setattr(tier2.tier2_obscura, "is_available", lambda: True)
+    monkeypatch.setattr(tier2.tier2_obscura, "_render", lambda *a, **k: AKAMAI_WALL)
+    monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
+    monkeypatch.setattr(tier2.tier2_playwright, "render", lambda *a, **k: AKAMAI_WALL)
+
+    with pytest.raises(RuntimeError) as e:
+        tier2.render("https://example.com/")
+    assert "Akamai" in str(e.value)

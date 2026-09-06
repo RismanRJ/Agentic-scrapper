@@ -57,6 +57,9 @@ type runRequest struct {
 	RiskTier string `json:"risk_tier"`
 	// Connector-builder probe (§2a): return the page instead of extracting.
 	ReturnRawHTML bool `json:"return_raw_html"`
+	// Whether to download images. Defaults to true when absent so an older
+	// caller keeps the behaviour it had.
+	CaptureImages *bool `json:"capture_images"`
 }
 
 func handleRun(cfg sandboxrun.Config, w http.ResponseWriter, r *http.Request) {
@@ -79,11 +82,13 @@ func handleRun(cfg sandboxrun.Config, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	captureImages := req.CaptureImages == nil || *req.CaptureImages
 	specJSON, err := json.Marshal(map[string]any{
 		"raw_skill_md":    req.RawSkillMD,
 		"tier":            req.Tier,
 		"risk_tier":       req.RiskTier,
 		"return_raw_html": req.ReturnRawHTML,
+		"capture_images":  captureImages,
 	})
 	if err != nil {
 		http.Error(w, "could not build job spec", http.StatusInternalServerError)

@@ -27,6 +27,7 @@ export function ConnectorSettings({
   const [me, setMe] = useState<Me | null>(null);
   const [retention, setRetention] = useState(connector.retention_days);
   const [notify, setNotify] = useState(connector.notify_on_finish);
+  const [captureImages, setCaptureImages] = useState(connector.capture_images);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,6 +48,7 @@ export function ConnectorSettings({
         run_every_minutes: runEvery,
         retention_days: retention,
         notify_on_finish: notify,
+        capture_images: captureImages,
       });
       onSaved();
     } catch (e) {
@@ -93,6 +95,30 @@ export function ConnectorSettings({
           {connector.last_run_at && (
             <div className="sub">
               Last run {new Date(connector.last_run_at).toLocaleString()}
+            </div>
+          )}
+        </div>
+
+        <div className="field">
+          <label className="k">Images</label>
+          <label className="row">
+            <input
+              type="checkbox"
+              checked={captureImages}
+              onChange={(e) => setCaptureImages(e.target.checked)}
+            />
+            <span>Download and store product images</span>
+          </label>
+          <div className="sub">
+            Images are most of what a scrape downloads and nearly all of what
+            it stores. Turn this off and runs get faster and cheaper — the
+            browser stops requesting them entirely — and you still get names,
+            prices, links and every price change.
+          </div>
+          {!captureImages && (
+            <div className="sub">
+              Moodboards need pictures, so leave this on for boards. Price and
+              stock tracking does not.
             </div>
           )}
         </div>
