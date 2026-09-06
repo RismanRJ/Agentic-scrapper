@@ -16,21 +16,17 @@ this process's output.
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import sys
 
-import requests
-
 from connector.parser import parse_connector
-from scrapers import tier2, tier2_obscura, tier3_scrapy
+from scrapers import assets, tier2, tier2_obscura, tier3_scrapy
 from scrapers.ladder import run_ladder
 from scrapers.tier1_requests import fetch as tier1_fetch
 
-DOWNLOAD_TIMEOUT = 15
 MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024  # keep the runner's captured stdout bounded
-MAX_ITEM_BYTES = 8 * 1024 * 1024  # per-image cap — see _download()
+MAX_ITEM_BYTES = 8 * 1024 * 1024  # per-image cap — see scrapers/assets.py
 
 
 def main() -> int:
@@ -103,8 +99,22 @@ def main() -> int:
         )
 
         items_out = []
-        total_bytes = 0
         diagnostics = list(result.diagnostics)
+
+        # Downloaded in one pass rather than per record, because the
+        # escalation is only affordable in batches: a browser costs seconds
+        # to start and nothing per request after that, so it is launched
+        # once for every image that needs it instead of once per image.
+        wanted = [i.image_url for i in result.items if i.image_url] if capture_images else []
+        downloaded = assets.download_all(
+            wanted,
+            max_item_bytes=MAX_ITEM_BYTES,
+            proxy_url=proxy_url,
+            stealth=stealth,
+            diagnostics=diagnostics,
+        ) if wanted else {}
+
+        total_bytes = 0
         for item in result.items:
             record = {
                 "fields": item.fields,
@@ -115,19 +125,18 @@ def main() -> int:
             }
 
             # An image is one optional facet of a record. A record with no
-            # image, or whose image fails to download, is still kept — its
-            # fields are the point.
-            if item.image_url and capture_images:
-                if total_bytes >= MAX_TOTAL_IMAGE_BYTES:
-                    diagnostics.append("stopped downloading images: MAX_TOTAL_IMAGE_BYTES reached")
+            # image, or whose image could not be fetched by any engine, is
+            # still kept — its fields are the point.
+            got = downloaded.get(item.image_url or "")
+            if got is not None:
+                if total_bytes + len(got.content) > MAX_TOTAL_IMAGE_BYTES:
+                    diagnostics.append("stopped storing images: MAX_TOTAL_IMAGE_BYTES reached")
                 else:
-                    image_b64, content_type, size = _download(item.image_url)
-                    if image_b64 is None:
-                        diagnostics.append(f"image download failed (record kept): {item.image_url}")
-                    else:
-                        total_bytes += size
-                        record["image_b64"] = image_b64
-                        record["content_type"] = content_type
+                    total_bytes += len(got.content)
+                    record["image_b64"] = assets.encode(got.content)
+                    record["content_type"] = got.content_type
+            elif item.image_url and capture_images:
+                diagnostics.append(f"image could not be fetched (record kept): {item.image_url}")
 
             items_out.append(record)
 
@@ -247,34 +256,6 @@ def _probe_html(
         )
     except Exception:
         return tier1_requests._get_page(config.base_url)
-
-
-def _download(url: str) -> tuple[str | None, str, int]:
-    """Streams the response so a single oversized image can never fully
-    materialize in memory before MAX_ITEM_BYTES is enforced — the batch-level
-    MAX_TOTAL_IMAGE_BYTES check in main() only runs *between* items, so
-    without this a single huge image would already be loaded (and could OOM
-    the container) before that check ever got a chance to run.
-    """
-    try:
-        with requests.get(url, timeout=DOWNLOAD_TIMEOUT, stream=True) as resp:
-            resp.raise_for_status()
-            content_length = resp.headers.get("content-length")
-            if content_length is not None and int(content_length) > MAX_ITEM_BYTES:
-                return None, "", 0
-
-            content_type = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
-            chunks: list[bytes] = []
-            total = 0
-            for chunk in resp.iter_content(chunk_size=64 * 1024):
-                total += len(chunk)
-                if total > MAX_ITEM_BYTES:
-                    return None, "", 0  # abort mid-stream; discard partial data
-                chunks.append(chunk)
-            content = b"".join(chunks)
-    except (requests.RequestException, ValueError):
-        return None, "", 0
-    return base64.b64encode(content).decode("ascii"), content_type, len(content)
 
 
 if __name__ == "__main__":
