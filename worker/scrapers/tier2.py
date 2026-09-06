@@ -38,6 +38,7 @@ def fetch(
     *,
     proxy_url: str | None = None,
     stealth: bool = False,
+    json_payloads: list[dict] | None = None,
 ) -> list[ScrapedItem]:
     # Infinite scroll is a browser capability, so this is the tier that can
     # honour it: instead of walking URLs, scroll further for each page the
@@ -48,7 +49,11 @@ def fetch(
 
     def fetch_page(page_url: str) -> str:
         return render(
-            page_url, proxy_url=proxy_url, stealth=stealth, scroll_steps=scroll_steps
+            page_url,
+            proxy_url=proxy_url,
+            stealth=stealth,
+            scroll_steps=scroll_steps,
+            json_payloads=json_payloads,
         )
 
     return walk(config, fetch_page)
@@ -61,6 +66,7 @@ def render(
     stealth: bool = False,
     blocked_hosts: set[str] | None = None,
     scroll_steps: int = SCROLL_STEPS,
+    json_payloads: list[dict] | None = None,
 ) -> str:
     """Render a page, escalating engines until one produces real content.
 
@@ -87,6 +93,7 @@ def render(
                 stealth=stealth,
                 blocked_hosts=blocked_hosts,
                 scroll_steps=scroll_steps,
+                json_payloads=json_payloads,
             )
         except Exception as e:
             attempts.append(f"chromium failed: {str(e)[:160]}")

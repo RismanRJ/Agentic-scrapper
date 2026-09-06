@@ -202,3 +202,35 @@ def test_retention_within_the_plan_is_allowed():
         plan_name="Free",
     )
     assert out["changes"][0]["value"] == 3
+
+
+# --- fields the markup never shows -----------------------------------------
+
+def test_api_field_names_finds_nested_keys():
+    """A listing API returns category, mrp and stock as fields; the rendered
+    markup shows a styled subset. Knowing the API's shape is what turns
+    "not possible" into "yes, from the API"."""
+    payloads = [{
+        "url": "https://api.test/plp",
+        "json": {"products": [{"name": "Shirt", "mrp": 1999, "meta": {"category": "Shirts"}}]},
+    }]
+    names = cap.api_field_names(payloads)
+    assert {"products", "name", "mrp", "meta", "category"} <= set(names)
+
+
+def test_api_field_names_returns_names_not_values():
+    """This goes into a prompt. The shape answers the question; the actual
+    category of one product is not ours to paste around."""
+    payloads = [{"json": {"customer_email": "someone@example.com"}}]
+    names = cap.api_field_names(payloads)
+    assert names == ["customer_email"]
+
+
+def test_api_field_names_does_not_walk_a_thousand_products():
+    payloads = [{"json": {"items": [{"f%d" % i: i} for i in range(1000)]}}]
+    names = cap.api_field_names(payloads)
+    assert len(names) < 10
+
+
+def test_api_field_names_handles_no_payloads():
+    assert cap.api_field_names([]) == []

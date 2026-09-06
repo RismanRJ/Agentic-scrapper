@@ -93,6 +93,7 @@ func main() {
 		authorized.PUT("/boards/:id/layout", h.SaveLayout)
 		authorized.GET("/boards/:id/arrange", h.ArrangeBoard)
 		authorized.POST("/jobs", h.CreateJob)
+		authorized.GET("/jobs", h.ListJobs)
 		authorized.GET("/jobs/:id", h.GetJob)
 		authorized.GET("/me", h.Me)
 		// What changed — the question the product exists to answer.

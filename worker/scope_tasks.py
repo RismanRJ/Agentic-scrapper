@@ -22,7 +22,7 @@ def scope_connector(connector_id: str) -> None:
         cur.execute(
             """
             SELECT c.scope_request, c.raw_skill_md, c.run_every_minutes,
-                   c.retention_days, c.notify_on_finish,
+                   c.retention_days, c.notify_on_finish, c.api_sample,
                    p.min_interval_minutes, p.max_retention_days, p.name
             FROM connectors c
             JOIN users u ON u.id = c.owner_id
@@ -35,7 +35,7 @@ def scope_connector(connector_id: str) -> None:
     if row is None:
         return
     (request, raw_skill_md, run_every, retention, notify,
-     min_interval, max_retention, plan_name) = row
+     api_sample, min_interval, max_retention, plan_name) = row
     if not request:
         return
 
@@ -46,6 +46,10 @@ def scope_connector(connector_id: str) -> None:
             min_interval_minutes=min_interval,
             max_retention_days=max_retention,
             plan_name=plan_name,
+            # What the page's own API returns. Without this the honest
+            # answer to "also capture the category" is "the platform cannot
+            # infer categories" — true of the markup, false of the page.
+            api_fields=capabilities.api_field_names(api_sample or []),
         )
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(

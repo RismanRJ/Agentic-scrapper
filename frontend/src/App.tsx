@@ -8,8 +8,9 @@ import { ConnectorSettings } from "./ConnectorSettings";
 import { Notifications } from "./Notifications";
 import { Plans, humanInterval } from "./Plans";
 import { Changes } from "./Changes";
+import { Activity } from "./Activity";
 
-type Tab = "changes" | "build" | "library" | "mine" | "boards" | "plans";
+type Tab = "changes" | "activity" | "build" | "library" | "mine" | "boards" | "plans";
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
@@ -40,6 +41,9 @@ export default function App() {
             <button aria-selected={tab === "changes"} onClick={() => { setTab("changes"); refresh(); }}>
               What changed
             </button>
+            <button aria-selected={tab === "activity"} onClick={() => { setTab("activity"); refresh(); }}>
+              Activity
+            </button>
             <button aria-selected={tab === "build"} onClick={() => setTab("build")}>Add source</button>
             <button aria-selected={tab === "library"} onClick={() => setTab("library")}>Library</button>
             <button aria-selected={tab === "mine"} onClick={() => { setTab("mine"); refresh(); }}>
@@ -64,6 +68,7 @@ export default function App() {
       ) : (
         <>
           {tab === "changes" && <Changes connectors={connectors} />}
+          {tab === "activity" && <Activity connectors={connectors} />}
           {tab === "build" && <Builder onSaved={refresh} />}
           {tab === "library" && <Library onCloned={refresh} />}
           {tab === "mine" && (

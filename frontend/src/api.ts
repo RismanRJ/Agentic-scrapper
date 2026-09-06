@@ -107,6 +107,21 @@ export type ConnectorImpact = {
   items_on_boards: number;
 };
 
+export type JobRun = {
+  id: string;
+  connector_id: string;
+  connector: string;
+  state: "queued" | "running" | "succeeded" | "failed";
+  tier_reached: number | null;
+  error: string | null;
+  enqueued_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  // Shape comes from the worker and grows over time, so it is read
+  // defensively rather than typed exhaustively here.
+  stats: Record<string, unknown> | null;
+};
+
 export type Change = {
   id: string;
   connector: string;
@@ -201,6 +216,12 @@ export const api = {
   deleteConnector: (id: string) =>
     request<{ deleted: string }>(`/connectors/${id}`, { method: "DELETE" }),
   me: () => request<Me>("/me"),
+  jobs: () => request<JobRun[]>("/jobs"),
+  createJob: (connector_id: string) =>
+    request<{ id: string; state: string }>("/jobs", {
+      method: "POST",
+      body: JSON.stringify({ connector_id }),
+    }),
   changes: (days = 7, kind = "") =>
     request<Change[]>(`/changes?days=${days}${kind ? `&kind=${kind}` : ""}`),
   summary: (days = 7) => request<Summary>(`/changes/summary?days=${days}`),

@@ -261,3 +261,28 @@ button.primary.danger { background: var(--danger); border-color: var(--danger); 
 
 .card.attention { border-color: #6f2a2a; }
 .attention-row { display: flex; align-items: center; gap: 10px; margin-top: 9px; flex-wrap: wrap; }
+
+/* --- activity --- */
+.card.run.live { border-color: #4a5878; }
+.stages { display: flex; align-items: center; gap: 8px; margin: 14px 0 4px; flex-wrap: wrap; }
+.stage { display: flex; align-items: center; gap: 7px; }
+.stage .dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--line); border: 1px solid var(--line);
+}
+.stage .dot.on { background: var(--accent); border-color: var(--accent); }
+.stage .dot.bad { background: var(--danger); border-color: var(--danger); }
+.stage .bar { width: 30px; height: 1px; background: var(--line); margin: 0 3px; }
+
+.run-stats {
+  display: grid; gap: 10px; margin-top: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+}
+.metric { border: 1px solid var(--line); border-radius: 9px; padding: 10px; background: var(--panel-2); }
+.metric-n { font-size: 20px; font-weight: 600; line-height: 1.15; }
+.metric-n.good { color: var(--ok, #4ec38a); }
+
+.diag { margin-top: 12px; }
+.diag summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.diag-line { margin-top: 7px; word-break: break-word; }
+.row.wrap { flex-wrap: wrap; }

@@ -164,11 +164,12 @@ func (h *Handler) AcceptProbe(c *gin.Context) {
 
 	var skillMD *string
 	var status string
+	var apiSample []byte
 	err = h.DB.QueryRow(c.Request.Context(), `
-		SELECT status, proposed_skill_md FROM connector_probes
+		SELECT status, proposed_skill_md, api_sample FROM connector_probes
 		WHERE id = $1::uuid AND owner_id = $2::uuid`,
 		probeID.String(), ownerID.String(),
-	).Scan(&status, &skillMD)
+	).Scan(&status, &skillMD, &apiSample)
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "probe not found"})
 		return
@@ -178,7 +179,17 @@ func (h *Handler) AcceptProbe(c *gin.Context) {
 		return
 	}
 
-	h.createConnectorFromSkillMD(c, ownerID, *skillMD)
+	connectorID := h.createConnectorFromSkillMD(c, ownerID, *skillMD)
+
+	// The page's own API response, carried onto the connector it produced so
+	// the editor can later answer "also capture the category" for a field
+	// the markup never showed. Best-effort: a connector without it still
+	// works, it just has less to offer when someone asks for something new.
+	if connectorID != "" && len(apiSample) > 0 {
+		_, _ = h.DB.Exec(c.Request.Context(),
+			`UPDATE connectors SET api_sample = $1::jsonb WHERE id = $2::uuid`,
+			apiSample, connectorID)
+	}
 }
 
 type libraryRow struct {

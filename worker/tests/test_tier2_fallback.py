@@ -148,7 +148,8 @@ def test_blocked_hosts_are_collected_from_chromium(monkeypatch):
     monkeypatch.setattr(tier2.tier2_obscura, "_render", lambda *a, **k: CRASHED_SPA)
     monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
 
-    def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None, scroll_steps=3):
+    def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None,
+                    scroll_steps=3, json_payloads=None):
         blocked_hosts.add("api.example.net")
         return REAL_PAGE
 
@@ -156,3 +157,22 @@ def test_blocked_hosts_are_collected_from_chromium(monkeypatch):
 
     tier2.render("https://example.com/", blocked_hosts=sink)
     assert sink == {"api.example.net"}
+
+
+def test_json_payloads_are_collected_during_the_render(monkeypatch):
+    """§7's better source. A listing API returns category, mrp and stock as
+    fields; the markup shows a styled subset. Captured while rendering, so
+    it costs no extra request and works with the page's own session."""
+    captured: list[dict] = []
+    monkeypatch.setattr(tier2.tier2_obscura, "is_available", lambda: False)
+    monkeypatch.setattr(tier2.tier2_playwright, "is_available", lambda: True)
+
+    def fake_render(url, *, proxy_url=None, stealth=False, blocked_hosts=None,
+                    scroll_steps=3, json_payloads=None):
+        json_payloads.append({"url": "https://api.test/plp", "json": {"products": []}})
+        return REAL_PAGE
+
+    monkeypatch.setattr(tier2.tier2_playwright, "render", fake_render)
+
+    tier2.render("https://example.com/", json_payloads=captured)
+    assert captured and captured[0]["url"].endswith("/plp")

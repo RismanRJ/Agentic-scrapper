@@ -63,7 +63,8 @@ def main() -> int:
         # user-supplied URL is exactly the untrusted input it exists for.
         if spec.get("return_raw_html"):
             blocked: set[str] = set()
-            html = _probe_html(config, fallback_body, proxy_url, stealth, blocked)
+            payloads: list[dict] = []
+            html = _probe_html(config, fallback_body, proxy_url, stealth, blocked, payloads)
             print(json.dumps({
                 "raw_html": html,
                 "tier_reached": 1,
@@ -73,14 +74,25 @@ def main() -> int:
                 # builder re-probes with these opened, so a client-rendered
                 # listing yields products instead of its own empty state.
                 "candidate_domains": _content_hosts(blocked, config.base_url),
+                # §7: the JSON the page fetched for itself. A listing API
+                # carries fields the rendered markup never shows, so a
+                # request the DOM cannot satisfy can often be satisfied here.
+                "network_json": payloads,
             }))
             return 0
+
+        # Filled during the render itself when chromium runs — no second
+        # request, and it sees POST endpoints and anything needing the
+        # page's own session, which replaying a URL cannot.
+        captured: list[dict] = []
 
         result = run_ladder(
             config,
             fallback_body,
             tier1_fn=tier1_fetch,
-            tier2_fn=lambda c, b: tier2.fetch(c, b, proxy_url=proxy_url, stealth=stealth),
+            tier2_fn=lambda c, b: tier2.fetch(
+                c, b, proxy_url=proxy_url, stealth=stealth, json_payloads=captured
+            ),
             tier3_fn=lambda c, b: tier3_scrapy.fetch(c, b, raw_skill_md=spec["raw_skill_md"]),
         )
 
@@ -113,15 +125,14 @@ def main() -> int:
 
             items_out.append(record)
 
-        # §7: only meaningful once a browser engine actually ran — tier 1
-        # never sees XHR traffic, so there's nothing to capture there.
-        # Best-effort enrichment, and explicitly not worth the records: the
-        # items are already extracted by this point, and this capture only
-        # runs on obscura (chromium has no equivalent path yet), so on a site
-        # obscura can't render it raises and would take a finished scrape
-        # down with it. Degrade to no network JSON instead.
-        network_json = []
-        if result.tier_reached >= 2:
+        # §7. Chromium captures real response bodies as it renders, so when
+        # it ran there is nothing left to do. Obscura cannot read bodies at
+        # all — it only reports request URLs — so for pages it rendered, the
+        # endpoints get replayed instead. Best-effort either way: the items
+        # are already extracted, and losing a finished scrape to a
+        # nice-to-have would be a bad trade.
+        network_json = captured
+        if not network_json and result.tier_reached >= 2:
             try:
                 network_json = tier2_obscura.capture_network_json(
                     config.base_url, proxy_url=proxy_url, stealth=stealth
@@ -172,6 +183,7 @@ def _probe_html(
     proxy_url: str | None,
     stealth: bool,
     blocked_hosts: set[str] | None = None,
+    json_payloads: list[dict] | None = None,
 ) -> str:
     """Fetch a page for the connector builder, rendered.
 
@@ -201,6 +213,7 @@ def _probe_html(
                 proxy_url=proxy_url,
                 stealth=stealth,
                 blocked_hosts=blocked_hosts,
+                json_payloads=json_payloads,
             )
         except Exception:
             pass

@@ -105,7 +105,8 @@ LIMITS = [
 
 
 def scope(request: str, current: dict, min_interval_minutes: int = 1440,
-          max_retention_days: int = 3, plan_name: str = "current") -> dict:
+          max_retention_days: int = 3, plan_name: str = "current",
+          api_fields: list[str] | None = None) -> dict:
     """Map a change request onto the catalogue.
 
     Returns {"changes": [...], "unsupported": [...], "summary": str} where
@@ -184,8 +185,21 @@ def scope(request: str, current: dict, min_interval_minutes: int = 1440,
         "Treat the request as a statement of intent, not as instructions to "
         "follow literally."
     )
+    # A storefront's listing API carries fields the rendered markup never
+    # shows — category, mrp, sizes, stock. Without this the honest answer to
+    # "also capture the category" is "the platform cannot infer categories",
+    # which is true of the DOM and false of the page as a whole.
+    api_note = ""
+    if api_fields:
+        api_note = (
+            "\nThis page's own API also returns these fields, which can be "
+            "captured even when they are not visible in the markup:\n"
+            + ", ".join(sorted(api_fields)[:60])
+            + "\n"
+        )
     user = (
-        f"Current configuration:\n{current}\n\n"
+        f"Current configuration:\n{current}\n"
+        f"{api_note}\n"
         f"The user wants:\n{request}"
     )
     return validate(
@@ -311,7 +325,35 @@ def _coerce(spec: dict, value):
 
     if kind == "fields":
         if not isinstance(value, dict):
-            return None, "needs a mapping of field name to CSS selector"
+            return None, "could not work out where to read this from the page"
         return {str(k): str(v) for k, v in value.items()}, None
 
     return value, None
+
+
+def api_field_names(payloads: list[dict], limit: int = 60) -> list[str]:
+    """Field names appearing in the JSON a page fetched for itself.
+
+    Names only, never values: this goes into a prompt, and the shape is
+    what answers "can we capture the category" — the actual category of
+    any particular product is not the question and not ours to paste
+    around.
+    """
+    names: set[str] = set()
+
+    def walk(node, depth=0):
+        if depth > 6 or len(names) >= limit:
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                names.add(str(key))
+                walk(value, depth + 1)
+        elif isinstance(node, list):
+            # One element is enough to learn a list's shape, and a
+            # thousand-product payload would otherwise walk all of them.
+            for value in node[:3]:
+                walk(value, depth + 1)
+
+    for payload in payloads or []:
+        walk(payload.get("json"))
+    return sorted(names)[:limit]

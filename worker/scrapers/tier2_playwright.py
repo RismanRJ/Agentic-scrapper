@@ -35,6 +35,7 @@ def render(
     stealth: bool = False,
     blocked_hosts: set[str] | None = None,
     scroll_steps: int = SCROLL_STEPS,
+    json_payloads: list[dict] | None = None,
 ) -> str:
     """Return the page's HTML after Chromium has run its JavaScript.
 
@@ -43,6 +44,13 @@ def render(
     a page and an empty state: the products come from an API on another
     domain, the egress allowlist refuses it, and the site renders its own
     "nothing here" screen with no indication of why.
+
+    `json_payloads`, when given, collects the JSON this page's own
+    JavaScript fetched (§7). This is the better source: a listing API
+    returns `category`, `mrp`, `sizes` and `in_stock` as fields, where the
+    rendered markup shows a subset styled into divs. Reading the real
+    response body — rather than replaying the endpoint, which is all
+    obscura can do — means session cookies and POST endpoints work too.
     """
     from playwright.sync_api import sync_playwright
 
@@ -74,6 +82,8 @@ def render(
             page = context.new_page()
             if blocked_hosts is not None:
                 page.on("requestfailed", lambda r: _note_failed(r, blocked_hosts))
+            if json_payloads is not None:
+                page.on("response", lambda r: _note_json(r, json_payloads))
             page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
             try:
                 page.wait_for_load_state("networkidle", timeout=NAV_TIMEOUT_MS)
@@ -87,6 +97,35 @@ def render(
             return page.content()
         finally:
             browser.close()
+
+
+# Bounded on both axes: a listing page can fire dozens of XHRs, and one
+# catalogue response can be megabytes. What is needed downstream is the
+# SHAPE, so a few truncated samples answer the question as well as all of
+# them would, at a fraction of the memory and the token budget.
+MAX_JSON_PAYLOADS = 8
+MAX_JSON_BYTES = 512 * 1024
+
+
+def _note_json(response, sink: list[dict]) -> None:
+    """Record a JSON response the page fetched for itself."""
+    if len(sink) >= MAX_JSON_PAYLOADS:
+        return
+    try:
+        if response.request.resource_type not in ("xhr", "fetch"):
+            return
+        if "json" not in (response.headers.get("content-type") or "").lower():
+            return
+        body = response.body()
+        if not body or len(body) > MAX_JSON_BYTES:
+            return
+        import json as _json
+
+        sink.append({"url": response.url, "json": _json.loads(body)})
+    except Exception:
+        # A body can be gone by the time this runs (redirects, aborted
+        # requests). Never let capture take down a render that worked.
+        return
 
 
 def _note_failed(request, sink: set[str]) -> None:

@@ -45,16 +45,16 @@ def probe_connector(probe_id: str) -> None:
     url, description = row
 
     try:
-        skill_md, samples = _probe(probe_id, url, description)
+        skill_md, samples, api_sample = _probe(probe_id, url, description)
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 UPDATE connector_probes
                 SET status='succeeded', proposed_skill_md=%s, sample_items=%s::jsonb,
-                    finished_at=now()
+                    api_sample=%s::jsonb, finished_at=now()
                 WHERE id=%s
                 """,
-                (skill_md, json.dumps(samples), probe_id),
+                (skill_md, json.dumps(samples), json.dumps(api_sample), probe_id),
             )
             conn.commit()
     except Exception as e:  # noqa: BLE001 - surface the reason to the user, don't crash the worker
@@ -67,13 +67,13 @@ def probe_connector(probe_id: str) -> None:
         raise
 
 
-def _probe(probe_id: str, url: str, description: str) -> tuple[str, list[dict]]:
-    html, blocked = _fetch_in_sandbox(url)
+def _probe(probe_id: str, url: str, description: str) -> tuple[str, list[dict], list[dict]]:
+    html, blocked, payloads = _fetch_in_sandbox(url)
     if not html.strip():
         raise ValueError("the page returned no HTML to work with")
 
     try:
-        return _derive(html, url, description, granted=[])
+        return _derive(html, url, description, granted=[], payloads=payloads)
     except ValueError:
         # A client-rendered listing fetches its records from an API on
         # another host. Blocked, the page still renders its chrome and its
@@ -88,12 +88,13 @@ def _probe(probe_id: str, url: str, description: str) -> tuple[str, list[dict]]:
         granted = _grant_probe_domains(probe_id, blocked)
         if not granted:
             raise
-        html, _ = _fetch_in_sandbox(url)
-        return _derive(html, url, description, granted)
+        html, _, payloads = _fetch_in_sandbox(url)
+        return _derive(html, url, description, granted, payloads)
 
 
 def _derive(
-    html: str, url: str, description: str, granted: list[str]
+    html: str, url: str, description: str, granted: list[str],
+    payloads: list[dict] | None = None,
 ) -> tuple[str, list[dict]]:
     proposal = connector_gen.propose(html, url, description)
     validated, warnings = connector_gen.validate_proposal(proposal, html)
@@ -119,10 +120,10 @@ def _derive(
     ]
     if not samples:
         raise ValueError("generated selectors extracted no records from the page")
-    return skill_md, samples
+    return skill_md, samples, (payloads or [])
 
 
-def _fetch_in_sandbox(url: str) -> tuple[str, list[str]]:
+def _fetch_in_sandbox(url: str) -> tuple[str, list[str], list[dict]]:
     """Reuse the runner's ephemeral container. A throwaway connector whose
     only job is to hand back the page: `html` is a special item selector the
     sandboxed CLI understands as "return the raw page".
@@ -171,7 +172,7 @@ def _fetch_in_sandbox(url: str) -> tuple[str, list[str]]:
     html = payload.get("raw_html") or ""
     if not html:
         raise RuntimeError("probe returned no page content")
-    return html, list(payload.get("candidate_domains") or [])
+    return html, list(payload.get("candidate_domains") or []), list(payload.get("network_json") or [])
 
 
 def _grant_probe_domains(probe_id: str, domains: list[str]) -> list[str]:
