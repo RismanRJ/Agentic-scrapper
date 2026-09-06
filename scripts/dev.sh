@@ -104,7 +104,11 @@ up)
     ALLOWLIST_PATH="$ROOT/sandbox/egress/allowlist.txt"
     EGRESS_PROXY_CONTAINER=agentic-scrapper-egress-proxy-1
   )
-  start_go api 8081 "${egress_env[@]}"
+  # The api reports this on the usage screen, so it reads the same variable
+  # the runner enforces — a dashboard quoting a different number than the
+  # sandbox actually gets would be worse than not quoting one.
+  sandbox_memory=SANDBOX_MEMORY_LIMIT=2g
+  start_go api 8081 "${egress_env[@]}" "$sandbox_memory"
   start_go orchestrator - "${egress_env[@]}"
   # Chromium (tier 2's fallback) crashes under ~512m on a real page —
   # "Page crashed" mid-render, which reads like a site problem rather than a
@@ -114,7 +118,7 @@ up)
     SCRAPER_IMAGE=agentic-scrapper-worker-scrape \
     SANDBOX_NETWORK=agentic-scrapper_sandbox \
     HOST_SECCOMP_PATH="$ROOT/sandbox/seccomp.json" \
-    SANDBOX_MEMORY_LIMIT=2g \
+    "$sandbox_memory" \
     SANDBOX_JOB_TIMEOUT_SECONDS=120 \
     SANDBOX_PROXY_URL=http://egress-proxy:3128
   cd "$ROOT"

@@ -161,6 +161,19 @@ export type Plan = {
 
 export type Me = { plan: Plan };
 
+export type UsageReport = {
+  plan: Plan;
+  storage: { used_bytes: number; cap_bytes: number };
+  concurrent_jobs: { used: number; cap: number };
+  jobs_this_hour: { used: number; cap: number };
+  sources: { approved: number; needs_attention: number };
+  items: number;
+  observations: number;
+  sandbox_memory: string;
+};
+
+export type JobEvent = { at: string; level: "info" | "warn" | "error"; message: string };
+
 export type AppNotification = {
   id: string;
   kind: string;
@@ -220,6 +233,8 @@ export const api = {
     request<{ deleted: string }>(`/connectors/${id}`, { method: "DELETE" }),
   me: () => request<Me>("/me"),
   jobs: () => request<JobRun[]>("/jobs"),
+  usage: () => request<UsageReport>("/usage"),
+  jobEvents: (id: string) => request<JobEvent[]>(`/jobs/${id}/events`),
   createJob: (connector_id: string) =>
     request<{ id: string; state: string }>("/jobs", {
       method: "POST",

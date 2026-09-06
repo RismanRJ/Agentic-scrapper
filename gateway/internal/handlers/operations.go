@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -597,4 +598,72 @@ func (h *Handler) ChangePlan(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"plan": plan})
+}
+
+// --- usage ----------------------------------------------------------------
+
+// Usage is what this account has used against what its plan allows.
+//
+// Every figure here is measured, not modelled. A dashboard that shows a
+// number nobody computed is worse than one that shows fewer numbers: the
+// whole reason to look is to find out whether you are about to hit
+// something, and a decorative gauge answers that wrongly.
+func (h *Handler) Usage(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+
+	plan, err := plans.ForUser(c.Request.Context(), h.DB, ownerID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read plan"})
+		return
+	}
+
+	var storageUsed int64
+	var runningJobs, jobsLastHour, sources, unhealthy, items, observations int
+	if err := h.DB.QueryRow(c.Request.Context(), `
+		SELECT
+		  (SELECT COALESCE(SUM(size_bytes), 0) FROM items WHERE owner_id = $1::uuid),
+		  (SELECT count(*) FROM jobs WHERE owner_id = $1::uuid AND state IN ('queued','running')),
+		  (SELECT count(*) FROM jobs WHERE owner_id = $1::uuid AND enqueued_at > now() - interval '1 hour'),
+		  (SELECT count(*) FROM connectors WHERE owner_id = $1::uuid AND status = 'approved'),
+		  (SELECT count(*) FROM connectors WHERE owner_id = $1::uuid AND status = 'approved'
+		     AND health IN ('degraded','broken')),
+		  (SELECT count(*) FROM items WHERE owner_id = $1::uuid),
+		  (SELECT count(*) FROM observations WHERE owner_id = $1::uuid)`,
+		ownerID.String(),
+	).Scan(&storageUsed, &runningJobs, &jobsLastHour, &sources, &unhealthy, &items, &observations); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read usage"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"plan": plan,
+		"storage": gin.H{
+			"used_bytes": storageUsed, "cap_bytes": plan.StorageBytesCap,
+		},
+		"concurrent_jobs": gin.H{"used": runningJobs, "cap": plan.MaxConcurrentJobs},
+		"jobs_this_hour":  gin.H{"used": jobsLastHour, "cap": plan.JobsPerHour},
+		"sources":         gin.H{"approved": sources, "needs_attention": unhealthy},
+		// Observations outlive the images they came from, so these two
+		// diverge — and that difference is the point of the retention split,
+		// not a discrepancy.
+		"items":        items,
+		"observations": observations,
+		// Per-run sandbox memory. A fixed cap rather than live consumption:
+		// the container is gone by the time anyone reads this, and a gauge
+		// reporting 0 MB for a finished run tells you nothing.
+		"sandbox_memory": sandboxMemoryLimit(),
+	})
+}
+
+// Mirrors SANDBOX_MEMORY_LIMIT given to the runner. Read from the same env
+// var so the two cannot disagree about what a job is actually given.
+func sandboxMemoryLimit() string {
+	if v := os.Getenv("SANDBOX_MEMORY_LIMIT"); v != "" {
+		return v
+	}
+	return "2g"
 }

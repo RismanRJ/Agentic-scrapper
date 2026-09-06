@@ -68,7 +68,9 @@ export default function App() {
       ) : (
         <>
           {tab === "changes" && <Changes connectors={connectors} />}
-          {tab === "activity" && <Activity connectors={connectors} />}
+          {tab === "activity" && (
+            <Activity connectors={connectors} onOpenPlans={() => setTab("plans")} />
+          )}
           {tab === "build" && <Builder onSaved={refresh} />}
           {tab === "library" && <Library onCloned={refresh} />}
           {tab === "mine" && (

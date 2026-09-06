@@ -44,7 +44,9 @@ def run_scrape_job(job_id: str) -> None:
                 (str(e), job_id),
             )
             conn.commit()
-        # A failed run is the one you most want to hear about.
+        # The run that most needs an account of itself is the one that
+        # died, so this is recorded before anything else gives up.
+        _log_failure(job_id, str(e))
         notify_job_finished(job_id, "failed", str(e)[:400])
         raise
 
@@ -64,9 +66,18 @@ def _run(job_id: str) -> None:
         raise ValueError(f"job {job_id} or its connector no longer exists")
     connector_id, raw_skill_md, owner_id, risk_tier, connector_name, capture_images = row
 
+    log(job_id, owner_id, f"reading {connector_name}")
+    if not capture_images:
+        log(job_id, owner_id, "images off — fetching data only")
+
     items, tier_reached, diagnostics, network_json = _run_sandboxed(
         job_id, raw_skill_md, risk_tier, capture_images
     )
+    log(job_id, owner_id, f"got {len(items)} record(s) from the page (tier {tier_reached})")
+    for d in diagnostics:
+        log(job_id, owner_id, d, level="warn")
+    if network_json:
+        log(job_id, owner_id, f"captured {len(network_json)} API response(s) from the page")
 
     s3 = get_s3_client()
     # §7: one blob per job. Per-image correlation (payload -> which image)
@@ -119,6 +130,15 @@ def _run(job_id: str) -> None:
             for it in items
         ]
         changes = observe.record(cur, connector_id, owner_id, job_id, observed_items)
+        if changes:
+            kinds: dict[str, int] = {}
+            for ch in changes:
+                kinds[ch["kind"]] = kinds.get(ch["kind"], 0) + 1
+            log(job_id, owner_id,
+                "changes since last run: "
+                + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(kinds.items())))
+        else:
+            log(job_id, owner_id, "nothing changed since the last run")
 
         for item in items:
             fields = normalize.normalize_fields(item.get("fields") or {}, item.get("source_url"))
@@ -209,6 +229,7 @@ def _run(job_id: str) -> None:
             (status, detail, len(items), connector_id),
         )
         conn.commit()
+    log(job_id, owner_id, f"health: {detail}", level="info" if status == "ok" else "warn")
     if status != "ok":
         notify(owner_id, f"connector_{status}",
                f"{connector_name} looks {status}", detail, job_id)
@@ -232,6 +253,7 @@ def _run(job_id: str) -> None:
         )
         conn.commit()
 
+    log(job_id, owner_id, f"done — {stored} new record(s) stored")
     notify_job_finished(job_id, "succeeded", f"{stored} records stored")
 
 
@@ -330,6 +352,51 @@ def _store(s3, content: bytes, content_type: str, connector_id: str) -> str:
     key = f"{connector_id}/{digest}{ext}"
     s3.put_object(Bucket=BUCKET, Key=key, Body=content, ContentType=content_type)
     return key
+
+
+def _log_failure(job_id: str, error: str) -> None:
+    """Record why a run stopped, looking the owner up on the way.
+
+    Separate from log() because the failure path cannot assume the caller
+    ever got far enough to know who owns the job.
+    """
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT owner_id FROM jobs WHERE id = %s", (job_id,))
+            row = cur.fetchone()
+            if row is None:
+                return
+            cur.execute(
+                "INSERT INTO job_events (job_id, owner_id, level, message) "
+                "VALUES (%s, %s, 'error', %s)",
+                (job_id, row[0], error[:2000]),
+            )
+            conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def log(job_id, owner_id, message: str, level: str = "info") -> None:
+    """Record a step as it happens.
+
+    Written immediately rather than accumulated, because the moments
+    someone most wants an account of a run are while it is still going and
+    after it has died — and anything buffered until the end is absent for
+    both.
+
+    Never raises: an unrecorded step is worth less than the run producing
+    it, and losing the run to a logging failure would be an absurd trade.
+    """
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO job_events (job_id, owner_id, level, message) "
+                "VALUES (%s, %s, %s, %s)",
+                (job_id, owner_id, level, message[:2000]),
+            )
+            conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def notify(owner_id, kind: str, title: str, body: str, job_id=None) -> None:

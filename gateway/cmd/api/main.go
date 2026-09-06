@@ -95,7 +95,9 @@ func main() {
 		authorized.POST("/jobs", h.CreateJob)
 		authorized.GET("/jobs", h.ListJobs)
 		authorized.GET("/jobs/:id", h.GetJob)
+		authorized.GET("/jobs/:id/events", h.JobEvents)
 		authorized.GET("/me", h.Me)
+		authorized.GET("/usage", h.Usage)
 		// What changed — the question the product exists to answer.
 		authorized.GET("/changes", h.ListChanges)
 		authorized.GET("/changes/summary", h.Summary)

@@ -138,3 +138,45 @@ func (h *Handler) ListJobs(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, out)
 }
+
+type jobEvent struct {
+	At      time.Time `json:"at"`
+	Level   string    `json:"level"`
+	Message string    `json:"message"`
+}
+
+// JobEvents is a run's own account of itself, in order.
+func (h *Handler) JobEvents(c *gin.Context) {
+	ownerID, ok := auth.UserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "not authenticated"})
+		return
+	}
+	jobID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid job id"})
+		return
+	}
+
+	rows, err := h.DB.Query(c.Request.Context(), `
+		SELECT at, level, message FROM job_events
+		WHERE job_id = $1::uuid AND owner_id = $2::uuid
+		ORDER BY id`,
+		jobID.String(), ownerID.String(),
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read run log"})
+		return
+	}
+	defer rows.Close()
+
+	out := []jobEvent{}
+	for rows.Next() {
+		var e jobEvent
+		if err := rows.Scan(&e.At, &e.Level, &e.Message); err != nil {
+			continue
+		}
+		out = append(out, e)
+	}
+	c.JSON(http.StatusOK, out)
+}

@@ -9,7 +9,8 @@
 // So this shows each run's stage, what it found, and what it decided —
 // including the diagnostics, which are usually the interesting part.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Connector, type JobRun } from "./api";
+import { api, type Connector, type JobEvent, type JobRun } from "./api";
+import { Usage } from "./Usage";
 
 // While anything is running, poll fast enough that the stage changes are
 // visible. When nothing is, back off — an idle tab should not keep a
@@ -19,7 +20,13 @@ const IDLE_POLL_MS = 15000;
 
 const STAGES = ["queued", "running", "succeeded"];
 
-export function Activity({ connectors }: { connectors: Connector[] }) {
+export function Activity({
+  connectors,
+  onOpenPlans,
+}: {
+  connectors: Connector[];
+  onOpenPlans: () => void;
+}) {
   const [runs, setRuns] = useState<JobRun[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -51,7 +58,9 @@ export function Activity({ connectors }: { connectors: Connector[] }) {
 
   return (
     <div>
-      <div className="card">
+      <Usage onOpenPlans={onOpenPlans} />
+
+      <div className="card" style={{ marginTop: 12 }}>
         <h1>Activity</h1>
         <p className="sub">
           Every run, what stage it reached, and what it found. Updates live
@@ -89,12 +98,25 @@ export function Activity({ connectors }: { connectors: Connector[] }) {
 
 function RunCard({ run }: { run: JobRun }) {
   const stats = run.stats ?? {};
-  const diagnostics: string[] = Array.isArray(stats.diagnostics) ? stats.diagnostics : [];
   const live = run.state === "queued" || run.state === "running";
+  const [open, setOpen] = useState(live);
+  const [events, setEvents] = useState<JobEvent[] | null>(null);
+
+  // The log is what a run did, and it is written as it happens — so an
+  // open card keeps refreshing while the run is still going, and a
+  // finished one is fetched once.
+  useEffect(() => {
+    if (!open) return;
+    const load = () => api.jobEvents(run.id).then(setEvents).catch(() => setEvents([]));
+    load();
+    if (!live) return;
+    const t = setInterval(load, ACTIVE_POLL_MS);
+    return () => clearInterval(t);
+  }, [open, live, run.id]);
 
   return (
     <div className={`card run ${live ? "live" : ""}`} style={{ marginTop: 12 }}>
-      <div className="spread">
+      <div className="spread clickable" onClick={() => setOpen((v) => !v)}>
         <div className="row">
           {live && <span className="spinner" />}
           <strong>{run.connector}</strong>
@@ -105,7 +127,10 @@ function RunCard({ run }: { run: JobRun }) {
             </span>
           )}
         </div>
-        <span className="sub mono">{duration(run)}</span>
+        <div className="row">
+          <span className="sub mono">{duration(run)}</span>
+          <span className="sub">{open ? "▾" : "▸"}</span>
+        </div>
       </div>
 
       <Stages state={run.state} />
@@ -122,18 +147,32 @@ function RunCard({ run }: { run: JobRun }) {
 
       {run.error && <div className="banner error" style={{ marginTop: 10 }}>{run.error}</div>}
 
-      {/* Diagnostics are where a run explains itself — which engine gave up,
-          which image failed, why a capture was skipped. */}
-      {diagnostics.length > 0 && (
-        <details className="diag">
-          <summary>{diagnostics.length} note{diagnostics.length === 1 ? "" : "s"} from this run</summary>
-          {diagnostics.map((d, i) => (
-            <div key={i} className="mono sub diag-line">{d}</div>
+      {open && (
+        <div className="log">
+          {events === null && <div className="sub">Loading log…</div>}
+          {events?.length === 0 && (
+            <div className="sub">
+              No log for this run — it predates step logging, or it never started.
+            </div>
+          )}
+          {events?.map((e, i) => (
+            <div key={i} className={`log-line ${e.level}`}>
+              <span className="mono log-at">{clock(e.at)}</span>
+              <span className={`log-dot ${e.level}`} />
+              <span className="log-msg">{e.message}</span>
+            </div>
           ))}
-        </details>
+          {live && <div className="sub log-live"><span className="spinner" /> still working…</div>}
+        </div>
       )}
     </div>
   );
+}
+
+function clock(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, {
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
 }
 
 function Stages({ state }: { state: string }) {
