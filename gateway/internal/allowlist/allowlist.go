@@ -165,6 +165,24 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
+// upToDate reports whether squid already has this exact content.
+//
+// Both halves are load-bearing. Memory alone is wrong because two processes
+// write this file (the api on probe/approval, the orchestrator on its
+// tick) and the other one may have rewritten it since — a grant expires,
+// the orchestrator drops it, then a new grant produces content identical to
+// what this process last reloaded; memory says "nothing to do" while the
+// file still lacks the domain, and the probe dies on a proxy 403. Disk
+// alone is wrong too: a run that wrote the file and then failed to reload
+// leaves disk current and squid stale, and nothing would ever retry.
+func upToDate(desired, path string) bool {
+	if desired != lastReloaded {
+		return false
+	}
+	current, err := os.ReadFile(path)
+	return err == nil && string(current) == desired
+}
+
 // Sync regenerates the allowlist from approved connectors and makes squid
 // re-read it. Returns whether anything changed.
 func Sync(ctx context.Context, db *pgxpool.Pool, path, container string) (bool, error) {
@@ -190,7 +208,16 @@ func Sync(ctx context.Context, db *pgxpool.Pool, path, container string) (bool, 
 	}
 	desired := Build(domains)
 
-	if desired == lastReloaded {
+	// Two processes write this file now (the api on probe/approval, the
+	// orchestrator on its tick), so "I last reloaded exactly this" is no
+	// longer sufficient on its own — the other process may have rewritten
+	// the file since. Skip only when memory AND disk both already agree.
+	//
+	// The failure this prevents: a grant expires, the orchestrator drops it
+	// from the file, then a new grant produces content identical to what
+	// this process last reloaded. Memory says "nothing to do", the file on
+	// disk still lacks the domain, and the probe dies on a proxy 403.
+	if upToDate(desired, path) {
 		return false, nil
 	}
 

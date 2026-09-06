@@ -95,3 +95,59 @@ func TestSyncRefusesAPathWhoseDirectoryDoesNotExist(t *testing.T) {
 		t.Fatal("Sync created the directory; it must not invent a path squid isn't mounting")
 	}
 }
+
+// Two processes write this file (api on probe/approval, orchestrator on its
+// tick). A purely in-memory "I already reloaded this" marker is wrong for
+// the second writer: the first can have rewritten the file since. The bug
+// this reproduces cost a probe its egress and surfaced as a proxy 403.
+func TestSyncRewritesWhenAnotherWriterChangedTheFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "allowlist.txt")
+
+	content := Build([]string{"example.com"})
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lastReloaded = content // as if this process had just reloaded it
+	defer func() { lastReloaded = "" }()
+
+	// The other process drops the domain.
+	if err := os.WriteFile(path, []byte(Build(nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same desired content as our marker — the old code returned early here
+	// and left the file without the domain.
+	if upToDate(content, path) {
+		t.Fatal("Sync would skip: disk no longer matches, the write must happen")
+	}
+}
+
+func TestSyncSkipsWhenMemoryAndDiskBothAgree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "allowlist.txt")
+	content := Build([]string{"example.com"})
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lastReloaded = content
+	defer func() { lastReloaded = "" }()
+
+	if !upToDate(content, path) {
+		t.Fatal("nothing changed; squid should not be reconfigured on every tick")
+	}
+}
+
+func TestSyncReloadsWhenDiskIsCurrentButSquidWasNever(t *testing.T) {
+	// A previous run wrote the file and then failed to reload. Disk looks
+	// right, squid is stale, and only the memory half catches it.
+	path := filepath.Join(t.TempDir(), "allowlist.txt")
+	content := Build([]string{"example.com"})
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lastReloaded = ""
+
+	if upToDate(content, path) {
+		t.Fatal("squid was never reloaded with this content; the reload must happen")
+	}
+}
