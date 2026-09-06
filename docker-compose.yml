@@ -165,7 +165,11 @@ services:
       minio: {condition: service_healthy}
 
 volumes:
+  # Pinned to the name the models were first pulled into, back when ollama
+  # was started by hand. Without this compose invents its own volume and
+  # every model downloads again.
   ollamamodels:
+    name: ollama_models
   pgdata:
   miniodata:
   hfmodels:

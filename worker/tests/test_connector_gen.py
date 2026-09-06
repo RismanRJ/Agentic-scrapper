@@ -106,3 +106,44 @@ def test_proposal_with_scrapy_syntax_still_validates():
     validated, warnings = cg.validate_proposal(proposal, PAGE)
     assert validated["fields"] == {"title": ".title", "image": "img"}
     assert warnings == []
+
+
+# --- trim_html: what the model is actually shown ---------------------------
+
+# Header/nav chrome that dwarfs the records, which is every real storefront.
+# The grid sits far past any sane character budget.
+_CHROME = "".join(
+    f'<div class="nav-item"><a href="/c{i}">Category {i}</a></div>' for i in range(200)
+)
+_CARDS = "".join(
+    f'<div class="card"><img src="/p{i}.jpg"><h3>Product {i}</h3>'
+    f'<span class="price">Rs. {1000 + i}</span></div>'
+    for i in range(24)
+)
+PAGE_WITH_BURIED_GRID = f"<html><body><header>{_CHROME}</header><div class='grid'>{_CARDS}</div></body></html>"
+
+
+def test_trim_html_reaches_a_grid_buried_under_chrome():
+    """Truncating from the top showed only header markup, so the model wrote
+    selectors for a logo. The grid is what it has to be shown."""
+    out = cg.trim_html(PAGE_WITH_BURIED_GRID)
+    assert "Rs. 1000" in out, "the product grid never made it into the window"
+    assert "<img" in out
+
+
+def test_trim_html_prefers_content_rich_repeats_over_a_longer_nav():
+    """The nav repeats more times than the grid does. Count alone would pick
+    it; what makes a group interesting is how much it carries."""
+    out = cg.trim_html(PAGE_WITH_BURIED_GRID)
+    assert "Product 0" in out
+    assert "Category 0" not in out
+
+
+def test_trim_html_stays_within_budget():
+    assert len(cg.trim_html(PAGE_WITH_BURIED_GRID)) <= cg.MAX_HTML_CHARS
+
+
+def test_trim_html_falls_back_when_nothing_repeats():
+    """A one-off page still has to produce something usable."""
+    out = cg.trim_html("<html><body><article><p>Just prose.</p></article></body></html>")
+    assert "Just prose." in out

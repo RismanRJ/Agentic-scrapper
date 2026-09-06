@@ -83,16 +83,81 @@ def propose(html: str, url: str, description: str) -> dict:
 
 
 def trim_html(html: str) -> str:
-    """Strip what can't contain selectable content, then truncate.
+    """Give the model the page's repeating structure, not its first N bytes.
 
-    Scripts and styles are usually most of a page's bytes and none of its
-    structure, so removing them buys far more real markup inside the same
-    token budget.
+    Truncating from the top is what a small budget tempts you into and it is
+    wrong for exactly the pages this feature exists for: on a real storefront
+    12k characters of prettified DOM is still header, nav and filter chrome,
+    and the product grid never appears. The model then dutifully writes
+    selectors for the only thing it was shown — a logo.
+
+    So find the container whose children repeat (a grid, a card list, a table
+    body) and send a few of those children instead. That is where records
+    live, and three sibling cards teach the shape better than a whole page's
+    opening chrome.
     """
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "noscript", "svg", "iframe"]):
         tag.decompose()
+
+    focused = _focus_on_repeats(soup)
+    if focused:
+        return focused[:MAX_HTML_CHARS]
     return soup.prettify()[:MAX_HTML_CHARS]
+
+
+# A grid needs enough siblings to be a grid rather than a coincidence.
+MIN_REPEATS = 3
+# Enough to show the shape and which parts vary; more just costs budget.
+REPEAT_SAMPLES = 3
+# Past this, "it repeats" has said everything it is going to say. Without a
+# ceiling, count dominates and a 200-link mega-menu outscores the product
+# grid it sits above — which is the exact mistake this function exists to
+# stop making.
+REPEAT_SATURATION = 30
+# A record is structurally richer than a nav entry: an image, a heading and
+# a price, versus one short link. Weighted heavily because element count
+# separates the two far more sharply than text length does.
+STRUCTURE_WEIGHT = 10
+
+
+def _focus_on_repeats(soup) -> str:
+    """Render the best repeating group as parent + a few sample children."""
+    best = None  # (score, parent, name, classes, count)
+
+    for parent in soup.find_all(True):
+        groups: dict[tuple, list] = {}
+        for child in parent.find_all(recursive=False):
+            groups.setdefault(
+                (child.name, tuple(sorted(child.get("class") or []))), []
+            ).append(child)
+
+        for (name, classes), children in groups.items():
+            if len(children) < MIN_REPEATS:
+                continue
+            # Score what a typical child carries, not just how many there
+            # are: a product card ("Oversized Shirt / Rs. 1,499" plus an
+            # image) should outrank a longer nav of one-word links.
+            n = len(children)
+            avg_text = sum(len(c.get_text(strip=True)) for c in children) / n
+            avg_tags = sum(len(c.find_all(True)) for c in children) / n
+            score = min(n, REPEAT_SATURATION) * (
+                min(avg_text, 200) + STRUCTURE_WEIGHT * avg_tags
+            )
+            if best is None or score > best[0]:
+                best = (score, parent, name, classes, children)
+
+    if best is None:
+        return ""
+
+    _, parent, name, classes, children = best
+    parent_desc = parent.name + "".join(f".{c}" for c in (parent.get("class") or []))
+    child_desc = name + "".join(f".{c}" for c in classes)
+    header = (
+        f"<!-- {len(children)} repeating <{child_desc}> inside <{parent_desc}>; "
+        f"showing {min(REPEAT_SAMPLES, len(children))} -->\n"
+    )
+    return header + "\n".join(c.prettify() for c in children[:REPEAT_SAMPLES])
 
 
 def validate_proposal(proposal: dict, html: str) -> tuple[dict, list[str]]:
