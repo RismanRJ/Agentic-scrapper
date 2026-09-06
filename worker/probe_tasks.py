@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import requests
 
 from agents import connector_gen
+from scrapers import blocked as blocked_page
 from celery_app import app
 from connector.parser import parse_connector
 from db import get_conn
@@ -71,6 +72,18 @@ def _probe(probe_id: str, url: str, description: str) -> tuple[str, list[dict], 
     html, blocked, payloads = _fetch_in_sandbox(url)
     if not html.strip():
         raise ValueError("the page returned no HTML to work with")
+
+    # Said before anything else, because everything after this would blame
+    # the wrong thing. A user told "could not derive working selectors" on
+    # a bot wall will rewrite their description, try other phrasings, and
+    # conclude the product is broken — when the site simply turned us away.
+    wall = blocked_page.detect(html)
+    if wall:
+        raise ValueError(
+            f"{wall}. Nothing can be extracted from a page we were not "
+            "allowed to load; this site needs a different approach, not a "
+            "different description."
+        )
 
     try:
         return _derive(html, url, description, granted=[], payloads=payloads)

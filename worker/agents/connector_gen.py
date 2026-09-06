@@ -215,6 +215,10 @@ def detect_item_selector(html: str) -> str:
     return f"{parent_sel} > {child_sel}" if parent_sel else child_sel
 
 
+# Answers that are syntactically valid CSS and semantically meaningless.
+DEGENERATE_ITEM_SELECTORS = {"none", "null", "n/a", "unknown", "", "*", "body", "html"}
+
+
 def _usable_fields(cards, raw_fields: dict) -> tuple[dict, list[str]]:
     """Keep field selectors that match inside at least one item."""
     fields: dict[str, str] = {}
@@ -252,7 +256,13 @@ def validate_proposal(proposal: dict, html: str) -> tuple[dict, list[str]]:
     # match plenty of elements — 'div.relative' matches half a storefront —
     # while extracting nothing from any of them, and a proposal that matches
     # a hundred empty nodes passes every check that only counts matches.
-    candidates = [normalize_selector(proposal.get("item"))]
+    # 'none' is the model answering the pagination question in the item
+    # field, and it is a valid CSS type selector for a <none> element — so
+    # it passes every safety check and matches nothing, producing an error
+    # about selectors when the real answer is "the model had nothing to
+    # work with".
+    candidates = [c for c in [normalize_selector(proposal.get("item"))]
+                  if c not in DEGENERATE_ITEM_SELECTORS]
     detected = normalize_selector(proposal.get("_detected_item"))
     if detected and detected not in candidates:
         candidates.append(detected)

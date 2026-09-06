@@ -193,3 +193,14 @@ def test_validate_rejects_a_proposal_that_extracts_nothing():
     validated, warnings = cg.validate_proposal(proposal, PAGE_WITH_BURIED_GRID)
     assert validated == {}
     assert any("no usable field selectors" in w for w in warnings)
+
+
+def test_none_is_not_accepted_as_an_item_selector():
+    """The model answered the pagination question in the item field. 'none'
+    is valid CSS for a <none> element, so it passes every safety check and
+    matches nothing — producing an error about selectors when the real
+    problem was that the model had nothing to work with."""
+    proposal = {"name": "x", "item": "none", "fields": {"title": "h3"}}
+    validated, warnings = cg.validate_proposal(proposal, PAGE_WITH_BURIED_GRID)
+    assert validated == {}
+    assert warnings
