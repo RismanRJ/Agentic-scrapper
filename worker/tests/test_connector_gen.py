@@ -147,3 +147,49 @@ def test_trim_html_falls_back_when_nothing_repeats():
     """A one-off page still has to produce something usable."""
     out = cg.trim_html("<html><body><article><p>Just prose.</p></article></body></html>")
     assert "Just prose." in out
+
+
+# --- item container: derived, not guessed -----------------------------------
+
+def test_detect_item_selector_scopes_to_the_grid():
+    sel = cg.detect_item_selector(PAGE_WITH_BURIED_GRID)
+    from bs4 import BeautifulSoup
+    cards = BeautifulSoup(PAGE_WITH_BURIED_GRID, "html.parser").select(sel)
+    assert len(cards) == 24
+    assert "Product 0" in cards[0].get_text()
+
+
+def test_detect_item_selector_skips_unescapable_tailwind_classes():
+    """`bg-white/40`, `z-[65]` and `md:hidden` are valid class names and
+    invalid selector fragments — pasted in raw they raise or match nothing."""
+    html = (
+        '<div class="grid gap-2 bg-white/40 z-[65]">'
+        + "".join(f'<div class="card md:hidden"><h3>P{i}</h3><span>Rs. {i}</span></div>' for i in range(5))
+        + "</div>"
+    )
+    sel = cg.detect_item_selector(html)
+    from bs4 import BeautifulSoup
+    assert BeautifulSoup(html, "html.parser").select(sel), f"unusable selector: {sel}"
+
+
+def test_validate_prefers_a_container_that_actually_extracts():
+    """The failure this exists for: the model answers 'div.relative', which
+    matches plenty of nodes and extracts nothing from any of them."""
+    proposal = {
+        "name": "shop",
+        "item": "div",  # matches everything, including the wrappers
+        "fields": {"title": "h3", "price": "span"},
+        "_detected_item": cg.detect_item_selector(PAGE_WITH_BURIED_GRID),
+    }
+    validated, _ = cg.validate_proposal(proposal, PAGE_WITH_BURIED_GRID)
+    from bs4 import BeautifulSoup
+    cards = BeautifulSoup(PAGE_WITH_BURIED_GRID, "html.parser").select(validated["item"])
+    populated = [c for c in cards if c.select_one("h3")]
+    assert len(populated) == len(cards), "chose a container whose items are mostly empty"
+
+
+def test_validate_rejects_a_proposal_that_extracts_nothing():
+    proposal = {"name": "x", "item": "div", "fields": {"title": ".nope"}}
+    validated, warnings = cg.validate_proposal(proposal, PAGE_WITH_BURIED_GRID)
+    assert validated == {}
+    assert any("no usable field selectors" in w for w in warnings)
