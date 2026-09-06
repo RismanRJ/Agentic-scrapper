@@ -76,6 +76,7 @@ func main() {
 		schedule.Due(ctx, pool, rdb)
 		schedule.Retain(ctx, pool, store)
 		schedule.RetainBoards(ctx, pool)
+		schedule.Digest(ctx, pool)
 		<-ticker.C
 	}
 }

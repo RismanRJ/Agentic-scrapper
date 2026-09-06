@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, getToken, setToken, type Connector } from "./api";
 import { Builder } from "./Builder";
-import { Library, RiskPill } from "./Library";
+import { Library } from "./Library";
 import { Boards } from "./Boards";
 import { ConnectorEditor } from "./ConnectorEditor";
 import { ConnectorSettings } from "./ConnectorSettings";
 import { Notifications } from "./Notifications";
 import { Plans, humanInterval } from "./Plans";
+import { Changes } from "./Changes";
 
-type Tab = "build" | "library" | "mine" | "boards" | "plans";
+type Tab = "changes" | "build" | "library" | "mine" | "boards" | "plans";
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
-  const [tab, setTab] = useState<Tab>("build");
+  // What changed is the reason to open this at all, so it opens there.
+  const [tab, setTab] = useState<Tab>("changes");
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
 
@@ -35,7 +37,10 @@ export default function App() {
         </div>
         <div className="row">
           <nav className="tabs">
-            <button aria-selected={tab === "build"} onClick={() => setTab("build")}>Build</button>
+            <button aria-selected={tab === "changes"} onClick={() => { setTab("changes"); refresh(); }}>
+              What changed
+            </button>
+            <button aria-selected={tab === "build"} onClick={() => setTab("build")}>Add source</button>
             <button aria-selected={tab === "library"} onClick={() => setTab("library")}>Library</button>
             <button aria-selected={tab === "mine"} onClick={() => { setTab("mine"); refresh(); }}>
               Mine{connectors.length ? ` (${connectors.length})` : ""}
@@ -58,6 +63,7 @@ export default function App() {
         />
       ) : (
         <>
+          {tab === "changes" && <Changes connectors={connectors} />}
           {tab === "build" && <Builder onSaved={refresh} />}
           {tab === "library" && <Library onCloned={refresh} />}
           {tab === "mine" && (
@@ -147,7 +153,7 @@ function MyConnectors({
         <table className="list">
           <thead>
             <tr>
-              <th>Name</th><th>Source</th><th>Status</th><th>Risk</th>
+              <th>Name</th><th>Source</th><th>Status</th><th>Health</th>
               <th>Schedule</th><th>Keeps</th><th />
             </tr>
           </thead>
@@ -157,7 +163,7 @@ function MyConnectors({
                 <td>{c.name}</td>
                 <td className="mono">{c.domain}</td>
                 <td><StatusPill status={c.status} /></td>
-                <td><RiskPill tier={c.risk_tier} /></td>
+                <td><HealthPill connector={c} /></td>
                 <td className="sub">{humanInterval(c.run_every_minutes)}</td>
                 <td className="sub">{c.retention_days}d</td>
                 <td style={{ textAlign: "right" }}>
@@ -224,6 +230,21 @@ function MyConnectors({
         </div>
       )}
     </div>
+  );
+}
+
+// Health leads over risk tier in the owner's own list: risk is an admin
+// concern decided once, health is the thing that silently costs them data.
+function HealthPill({ connector }: { connector: Connector }) {
+  if (connector.status !== "approved") return <span className="sub">—</span>;
+  const cls =
+    connector.health === "ok" ? "green" :
+    connector.health === "degraded" ? "amber" :
+    connector.health === "broken" ? "red" : "";
+  return (
+    <span className={`pill ${cls}`} title={connector.health_detail ?? ""}>
+      {connector.health === "unknown" ? "not run yet" : connector.health}
+    </span>
   );
 }
 

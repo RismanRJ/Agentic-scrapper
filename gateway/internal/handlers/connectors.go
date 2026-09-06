@@ -78,7 +78,8 @@ func (h *Handler) ListConnectors(c *gin.Context) {
 
 	rows, err := h.DB.Query(c.Request.Context(), `
 		SELECT id, name, domain, status, risk_tier, created_at,
-		       run_every_minutes, retention_days, notify_on_finish, last_run_at
+		       run_every_minutes, retention_days, notify_on_finish, last_run_at,
+		       health, health_detail, last_item_count
 		FROM connectors WHERE owner_id = $1::uuid ORDER BY created_at DESC`,
 		ownerID.String(),
 	)
@@ -99,6 +100,9 @@ func (h *Handler) ListConnectors(c *gin.Context) {
 		RetentionDays   int        `json:"retention_days"`
 		NotifyOnFinish  bool       `json:"notify_on_finish"`
 		LastRunAt       *time.Time `json:"last_run_at"`
+		Health          string     `json:"health"`
+		HealthDetail    *string    `json:"health_detail"`
+		LastItemCount   *int       `json:"last_item_count"`
 	}
 
 	out := []connectorSummary{}
@@ -107,6 +111,7 @@ func (h *Handler) ListConnectors(c *gin.Context) {
 		if err := rows.Scan(
 			&row.ID, &row.Name, &row.Domain, &row.Status, &row.RiskTier, &row.CreatedAt,
 			&row.RunEveryMinutes, &row.RetentionDays, &row.NotifyOnFinish, &row.LastRunAt,
+			&row.Health, &row.HealthDetail, &row.LastItemCount,
 		); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not read connectors"})
 			return

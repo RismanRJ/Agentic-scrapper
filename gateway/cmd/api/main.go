@@ -95,6 +95,10 @@ func main() {
 		authorized.POST("/jobs", h.CreateJob)
 		authorized.GET("/jobs/:id", h.GetJob)
 		authorized.GET("/me", h.Me)
+		// What changed — the question the product exists to answer.
+		authorized.GET("/changes", h.ListChanges)
+		authorized.GET("/changes/summary", h.Summary)
+		authorized.GET("/changes/history", h.PriceHistory)
 		authorized.GET("/plans", h.ListPlans)
 		// No payment provider is wired: this grants the plan outright, and
 		// is the seam a real checkout would call once money has cleared.

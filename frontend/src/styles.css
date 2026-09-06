@@ -244,3 +244,20 @@ button.primary.danger { background: var(--danger); border-color: var(--danger); 
 .plan-features { list-style: none; padding: 0; margin: 4px 0 12px; display: grid; gap: 5px; }
 .plan-features li { font-size: 12.5px; color: var(--muted); }
 .plan button { margin-top: auto; }
+
+/* --- what changed --- */
+.stat-grid {
+  display: grid; gap: 12px; margin: 18px 0 6px;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+.stat { border: 1px solid var(--line); border-radius: 10px; padding: 13px; background: var(--panel-2); }
+.stat-n { font-size: 26px; font-weight: 600; line-height: 1.1; }
+.stat-n.good { color: var(--ok, #4ec38a); }
+
+.delta { white-space: nowrap; }
+.delta.down strong { color: var(--ok, #4ec38a); }
+.delta.up strong { color: var(--danger); }
+.delta .pct { color: var(--muted); font-size: 12px; margin-left: 5px; }
+
+.card.attention { border-color: #6f2a2a; }
+.attention-row { display: flex; align-items: center; gap: 10px; margin-top: 9px; flex-wrap: wrap; }

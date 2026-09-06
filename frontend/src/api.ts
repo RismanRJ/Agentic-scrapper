@@ -68,6 +68,9 @@ export type Connector = {
   retention_days: number;
   notify_on_finish: boolean;
   last_run_at: string | null;
+  health: "unknown" | "ok" | "degraded" | "broken";
+  health_detail: string | null;
+  last_item_count: number | null;
 };
 
 // One row of the form the editor renders. The shape comes from the
@@ -102,6 +105,29 @@ export type ConnectorImpact = {
   jobs: number;
   items: number;
   items_on_boards: number;
+};
+
+export type Change = {
+  id: string;
+  connector: string;
+  domain: string;
+  kind: "new" | "price_drop" | "price_rise" | "back_in_stock" | "gone";
+  title: string | null;
+  old_price: number | null;
+  new_price: number | null;
+  currency: string | null;
+  detected_at: string;
+  source_url: string | null;
+};
+
+export type Summary = {
+  days: number;
+  price_drops: number;
+  price_rises: number;
+  new_products: number;
+  gone: number;
+  watching: number;
+  needs_attention: number;
 };
 
 export type Plan = {
@@ -175,6 +201,9 @@ export const api = {
   deleteConnector: (id: string) =>
     request<{ deleted: string }>(`/connectors/${id}`, { method: "DELETE" }),
   me: () => request<Me>("/me"),
+  changes: (days = 7, kind = "") =>
+    request<Change[]>(`/changes?days=${days}${kind ? `&kind=${kind}` : ""}`),
+  summary: (days = 7) => request<Summary>(`/changes/summary?days=${days}`),
   plans: () => request<Plan[]>("/plans"),
   changePlan: (code: string) =>
     request<{ plan: Plan }>("/plans/change", { method: "POST", body: JSON.stringify({ code }) }),

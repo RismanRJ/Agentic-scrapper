@@ -22,7 +22,7 @@ from agents import metadata_map
 from celery_app import app
 from connector.parser import parse_connector
 from db import get_conn
-from pipeline import dedupe, normalize, palette
+from pipeline import dedupe, health, normalize, observe, palette
 from storage import BUCKET, get_s3_client
 
 RUNNER_URL = os.environ.get("RUNNER_URL", "http://runner:8090")
@@ -53,7 +53,7 @@ def _run(job_id: str) -> None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT c.id, c.raw_skill_md, c.owner_id, c.risk_tier
+            SELECT c.id, c.raw_skill_md, c.owner_id, c.risk_tier, c.name
             FROM jobs j JOIN connectors c ON c.id = j.connector_id
             WHERE j.id = %s
             """,
@@ -62,7 +62,7 @@ def _run(job_id: str) -> None:
         row = cur.fetchone()
     if row is None:
         raise ValueError(f"job {job_id} or its connector no longer exists")
-    connector_id, raw_skill_md, owner_id, risk_tier = row
+    connector_id, raw_skill_md, owner_id, risk_tier, connector_name = row
 
     items, tier_reached, diagnostics, network_json = _run_sandboxed(job_id, raw_skill_md, risk_tier)
 
@@ -102,6 +102,21 @@ def _run(job_id: str) -> None:
             (owner_id,),
         )
         known_content = {r[0] for r in cur.fetchall()}
+
+        # Before dedupe: what was on the page is what was observed, whether
+        # or not its image is worth storing again. This is the line that
+        # turns a repeat run from waste into the product.
+        observed_items = [
+            {
+                "fields": normalize.normalize_fields(
+                    it.get("fields") or {}, it.get("source_url")
+                ),
+                "image_url": it.get("image_url"),
+                "source_url": it.get("source_url"),
+            }
+            for it in items
+        ]
+        changes = observe.record(cur, connector_id, owner_id, job_id, observed_items)
 
         for item in items:
             fields = normalize.normalize_fields(item.get("fields") or {}, item.get("source_url"))
@@ -167,7 +182,38 @@ def _run(job_id: str) -> None:
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"ml enrichment not enqueued: {e}")
 
+    # Judged against this connector's own history: twelve products is
+    # healthy for a drops page and catastrophic for a 500-item catalogue.
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT (stats->>'items_found')::int
+            FROM jobs
+            WHERE connector_id = %s AND state = 'succeeded' AND stats IS NOT NULL
+              AND id <> %s
+            ORDER BY finished_at DESC LIMIT %s
+            """,
+            (connector_id, job_id, health.HISTORY_RUNS),
+        )
+        history = [r[0] for r in cur.fetchall() if r[0] is not None]
+        status, detail = health.assess(len(items), history)
+        cur.execute(
+            """
+            UPDATE connectors
+            SET health = %s, health_detail = %s, health_checked_at = now(),
+                last_item_count = %s
+            WHERE id = %s
+            """,
+            (status, detail, len(items), connector_id),
+        )
+        conn.commit()
+    if status != "ok":
+        notify(owner_id, f"connector_{status}",
+               f"{connector_name} looks {status}", detail, job_id)
+
     stats = json.dumps({
+        "health": status,
+        "changes_detected": len(changes),
         "items_found": len(items),
         "items_stored": stored,
         "items_deduplicated": skipped_duplicate,
@@ -275,6 +321,25 @@ def _store(s3, content: bytes, content_type: str, connector_id: str) -> str:
     key = f"{connector_id}/{digest}{ext}"
     s3.put_object(Bucket=BUCKET, Key=key, Body=content, ContentType=content_type)
     return key
+
+
+def notify(owner_id, kind: str, title: str, body: str, job_id=None) -> None:
+    """A notification the user did not have to opt into.
+
+    Health alerts are not the same as "your run finished": a broken
+    connector is silently returning nothing, and the whole point is that
+    nobody asked to be told. Never raises — the run is already recorded.
+    """
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO notifications (user_id, kind, title, body, job_id) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (owner_id, kind, title[:200], body[:1000], job_id),
+            )
+            conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def notify_job_finished(job_id: str, state: str, detail: str) -> None:

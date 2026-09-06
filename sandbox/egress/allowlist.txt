@@ -2,12 +2,9 @@
 # Rebuilt from approved connectors by the orchestrator; manual edits are
 # overwritten. Dotted form only, parent domains collapse their children
 # (squid rejects redundant entries).
-.6n9utmwgyj.ap-south-1.awsapprunner.com
 .books.toscrape.com
 .cdn.shopify.com
-.d7tzmcqmvb.ap-south-1.awsapprunner.com
 .fixture-site
-.krdg3cfts5.ap-south-1.awsapprunner.com
 .quotes.toscrape.com
 .www.iana.org
 .www.snitch.com
