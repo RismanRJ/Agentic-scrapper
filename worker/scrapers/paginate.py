@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from connector.schema import ConnectorConfig, PaginationType
+from connector.schema import ConnectorConfig, PaginationType, Source
 
 from .extract import extract_items, find_next_page, numbered_page_url
 from .ladder import ScrapedItem
@@ -38,7 +38,7 @@ def walk(
 ) -> list[ScrapedItem]:
     """Collect records across pages using the connector's strategy."""
     items: list[ScrapedItem] = []
-    if not config.selectors.get("item"):
+    if config.source == Source.DOM and not config.selectors.get("item"):
         return items
 
     seen: set[tuple] = set()

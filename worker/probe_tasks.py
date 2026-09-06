@@ -20,6 +20,7 @@ import requests
 
 from agents import connector_gen
 from scrapers import blocked as blocked_page
+from scrapers import structured
 from celery_app import app
 from connector.parser import parse_connector
 from db import get_conn
@@ -28,6 +29,9 @@ from scrapers.extract import extract_items
 RUNNER_URL = os.environ.get("RUNNER_URL", "http://runner:8090")
 RUNNER_HTTP_TIMEOUT = int(os.environ.get("RUNNER_HTTP_TIMEOUT_SECONDS", "90"))
 SAMPLE_SIZE = 6
+# Below this, a page's JSON-LD is probably describing one product or a
+# breadcrumb rather than a listing, and selectors will do better.
+MIN_STRUCTURED_RECORDS = 3
 # One orchestrator allowlist tick (30s) plus room for squid to reload.
 ALLOWLIST_SYNC_WAIT_SECONDS = int(os.environ.get("ALLOWLIST_SYNC_WAIT_SECONDS", "40"))
 
@@ -109,6 +113,23 @@ def _derive(
     html: str, url: str, description: str, granted: list[str],
     payloads: list[dict] | None = None,
 ) -> tuple[str, list[dict]]:
+    # If the page publishes schema.org data about its products, take it.
+    # It describes what the page means rather than how it looks, so it
+    # survives redesigns that break every selector — and it lists products
+    # a lazy-loaded grid has not rendered into the markup at all, which is
+    # otherwise a page nothing can read.
+    records = structured.extract(html)
+    if len(records) >= MIN_STRUCTURED_RECORDS:
+        skill_md = connector_gen.render_structured_skill_md(
+            url, records, extra_domains=granted
+        )
+        samples = [
+            {"fields": {k: v for k, v in r.items() if k != "image"},
+             "image_url": r.get("image")}
+            for r in records[:SAMPLE_SIZE]
+        ]
+        return skill_md, samples, (payloads or [])
+
     proposal = connector_gen.propose(html, url, description)
     validated, warnings = connector_gen.validate_proposal(proposal, html)
     if not validated:

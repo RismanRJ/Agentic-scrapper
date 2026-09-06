@@ -47,13 +47,30 @@ class Pagination(BaseModel):
     max_pages: int = Field(gt=0, le=MAX_PAGES_CAP)
 
 
+class Source(str, Enum):
+    """Where a record's fields come from.
+
+    DOM is selectors against rendered markup. STRUCTURED reads the
+    schema.org JSON-LD a page publishes about itself — better where it
+    exists, because it describes what the page means rather than how it
+    currently looks, and it carries products a lazy-loaded grid has not
+    rendered yet.
+    """
+
+    DOM = "dom"
+    STRUCTURED = "structured"
+
+
 class ConnectorConfig(BaseModel):
     name: str
     base_url: str
     auth: AuthMode = AuthMode.NONE
     rate_limit: str
     pagination: Pagination
-    selectors: dict[str, str] = Field(min_length=1)
+    source: Source = Source.DOM
+    # Not required for a structured-data connector: schema.org names the
+    # fields, so there is nothing to select.
+    selectors: dict[str, str] = Field(default_factory=dict)
     output_schema: list[str] = Field(min_length=1)
     allowed_actions: list[Action] = Field(min_length=1)
     # Hosts besides base_url's that a record needs — an image CDN, or the
@@ -85,6 +102,12 @@ class ConnectorConfig(BaseModel):
             raise ValueError("base_url must have a hostname")
         _reject_if_disallowed_host(parsed.hostname)
         return v
+
+    @model_validator(mode="after")
+    def _dom_connectors_need_selectors(self) -> "ConnectorConfig":
+        if self.source == Source.DOM and not self.selectors:
+            raise ValueError("selectors are required unless source is 'structured'")
+        return self
 
     @model_validator(mode="after")
     def _extract_must_be_allowed(self) -> "ConnectorConfig":

@@ -81,6 +81,7 @@ def run_ladder(
     ]
 
     diagnostics: list[str] = []
+    last_error: Exception | None = None
     last_tier = tiers[0][0]
     for tier_num, tier_fn in tiers:
         last_tier = tier_num
@@ -89,10 +90,29 @@ def run_ladder(
         except NotImplementedError as e:
             diagnostics.append(f"tier {tier_num} unavailable: {e}")
             continue
+        except Exception as e:  # noqa: BLE001
+            # A tier that fails is a tier that did not work, which is the
+            # entire premise of having more than one. Letting the exception
+            # out kills the job at tier 1 for exactly the pages the higher
+            # tiers exist to handle: a site that answers a plain request
+            # with 403 and renders fine in a browser engine ends the run
+            # before that engine is ever tried.
+            #
+            # The last tier's failure still surfaces, because by then there
+            # is nothing left to escalate to.
+            diagnostics.append(f"tier {tier_num} failed: {str(e)[:200]}")
+            last_error = e
+            continue
 
         if not _needs_escalation(items):
             return ScrapeResult(items=items, tier_reached=tier_num, diagnostics=diagnostics)
 
         diagnostics.append(f"tier {tier_num} returned 0 items, escalating")
+
+    # Nothing worked. If a tier failed outright, that is the reason and it
+    # is worth more than "0 items" — an empty result with no explanation is
+    # the hardest kind of failure to act on.
+    if last_error is not None:
+        raise last_error
 
     return ScrapeResult(items=[], tier_reached=last_tier, diagnostics=diagnostics)

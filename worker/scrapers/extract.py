@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 
-from connector.schema import ConnectorConfig
+from connector.schema import ConnectorConfig, Source
 
 from .ladder import ScrapedItem
 
@@ -23,6 +23,12 @@ IMAGE_SELECTOR = "image"
 
 
 def extract_items(html: str, config: ConnectorConfig, page_url: str) -> list[ScrapedItem]:
+    # A structured connector reads what the page publishes about itself
+    # rather than how it currently renders. Everything downstream is
+    # unaware of the difference: the records look identical.
+    if config.source == Source.STRUCTURED:
+        return _structured_items(html, page_url)
+
     item_selector = config.selectors.get(ITEM_SELECTOR)
     if not item_selector:
         return []
@@ -114,3 +120,20 @@ def _extract_text(card, selector: str | None) -> str | None:
         return None
     node = card.select_one(selector)
     return node.get_text(strip=True) if node else None
+
+
+def _structured_items(html: str, page_url: str) -> list[ScrapedItem]:
+    """Records from schema.org JSON-LD, in the shape the DOM path produces."""
+    from . import structured
+
+    items: list[ScrapedItem] = []
+    for record in structured.extract(html):
+        image = record.pop("image", None)
+        items.append(
+            ScrapedItem(
+                fields=record,
+                image_url=urljoin(page_url, image) if image else None,
+                source_url=record.get("link") or page_url,
+            )
+        )
+    return items

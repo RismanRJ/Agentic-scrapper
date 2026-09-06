@@ -413,3 +413,47 @@ def render_skill_md(
         "## Fallback instructions\n"
         f"Generated from: {url}\n"
     )
+
+
+def render_structured_skill_md(
+    url: str, records: list[dict], extra_domains: list[str] | None = None,
+    rate_limit: str = "1 req / 2s",
+) -> str:
+    """A connector that reads the page's own schema.org data.
+
+    No selectors: schema.org names the fields, so there is nothing to
+    choose and nothing to break when a class is renamed. The output schema
+    is whatever the page actually published, not what we hoped for.
+    """
+    fields = sorted({k for r in records for k in r if k != "image"})
+    if any("image" in r for r in records):
+        fields.append("image")
+
+    domains = list(extra_domains or [])
+    for record in records:
+        host = urlparse(record.get("image", "")).hostname
+        if host and host != urlparse(url).hostname and host not in domains:
+            domains.append(host)
+
+    domain_lines = ""
+    if domains:
+        domain_lines = "extra_domains:\n" + "".join(f"  - {d}\n" for d in domains[:10])
+
+    return (
+        "---\n"
+        f"name: {_safe_name(urlparse(url).hostname or 'source')}\n"
+        f'base_url: "{url}"\n'
+        "auth: none\n"
+        f'rate_limit: "{rate_limit}"\n'
+        "source: structured\n"
+        "pagination:\n"
+        "  type: none\n"
+        "  max_pages: 1\n"
+        "output_schema:\n"
+        + "".join(f"  - {f}\n" for f in fields)
+        + domain_lines
+        + "allowed_actions: [read, extract]\n"
+        "---\n\n"
+        "## Fallback instructions\n"
+        f"Reads schema.org structured data published by {url}\n"
+    )

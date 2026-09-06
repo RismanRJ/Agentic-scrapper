@@ -80,6 +80,9 @@ def test_tier2_not_used_when_tier1_succeeds():
 
 
 def test_tier1_exception_other_than_notimplemented_propagates():
+    """Still true, but now it propagates *after* the other tiers have been
+    tried rather than instead of trying them. A real error still surfaces;
+    it just no longer denies the higher tiers their turn first."""
     config, body = _config()
 
     def boom(c, b):
@@ -91,3 +94,35 @@ def test_tier1_exception_other_than_notimplemented_propagates():
         assert "network exploded" in str(e)
     else:
         raise AssertionError("expected RuntimeError to propagate, not be swallowed")
+
+
+def test_a_failing_tier_escalates_instead_of_killing_the_job():
+    """The premise of a ladder. A site that answers a plain request with
+    403 and renders fine in a browser engine was ending the run at tier 1,
+    before the engine that handles it was ever tried."""
+    def tier1_forbidden(config, body):
+        raise RuntimeError("403 Client Error: Forbidden")
+
+    config, body = parse_connector(SKILL_MD)
+    result = run_ladder(
+        config,
+        body,
+        tier1_fn=tier1_forbidden,
+        tier2_fn=lambda c, b: [ScrapedItem(fields={"title": "Shirt"}, image_url=None, source_url="u")],
+    )
+    assert result.tier_reached == 2
+    assert len(result.items) == 1
+    assert any("tier 1 failed" in d for d in result.diagnostics)
+
+
+def test_the_last_tier_failing_still_surfaces():
+    """By then there is nothing to escalate to, and swallowing it would
+    report an empty scrape with no reason."""
+    import pytest
+
+    def boom(config, body):
+        raise RuntimeError("everything is broken")
+
+    config, body = parse_connector(SKILL_MD)
+    with pytest.raises(RuntimeError):
+        run_ladder(config, body, tier1_fn=boom, tier2_fn=boom, tier3_fn=boom)

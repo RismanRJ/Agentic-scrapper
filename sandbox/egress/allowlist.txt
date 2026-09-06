@@ -6,6 +6,7 @@
 .cdn.shopify.com
 .fixture-site
 .quotes.toscrape.com
+.static.zara.net
 .www.iana.org
 .www.snitch.com
 .www.zara.com
